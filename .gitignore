@@ -40,3 +40,6 @@ src/frontend/dist/
 
 # codegrasp index
 .codegrasp/
+
+# Generert evalueringsmal (python -m evalueringsark)
+evalueringsark.xlsx

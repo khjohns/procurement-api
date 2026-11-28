@@ -39,6 +39,9 @@ PYTHONPATH=src flask --app app run --port 5000
 PYTHONPATH=src python -m protokoll --id 1795    # specific procurement
 PYTHONPATH=src python -m protokoll --list        # list available
 
+# Blank Excel-mal for evaluering (poengmodell)
+PYTHONPATH=src python -m evalueringsark -o evalueringsark.xlsx --leverandorer 5   # --uten-pris for mal uten Pris
+
 # MCP server (stdio)
 PYTHONPATH=src python -m artifik_mcp
 
@@ -81,6 +84,7 @@ Both share `ArtifikClient` (`src/app/client.py`) and `DoffinClient` (`src/app/do
 - **`app/`** — Flask application factory (`create_app()`). Serves SvelteKit build as SPA + `/api` blueprint. `client.py` is the Artifik External API client with OAuth2 client credentials. `doffin.py` is the Doffin/eForms API client. `eforms.py` parses eForms XML into structured dataclasses.
 - **`artifik_mcp/`** — MCP server (JSON-RPC over stdio, HTTP on Cloud Run). Auto-registers tools from `@mcp_tool`-decorated methods on ArtifikClient/DoffinClient. `proxy.py` bridges local stdio to Cloud Run HTTP with GCP IAM + `X-MCP-Token` two-layer auth.
 - **`protokoll/`** — Anskaffelsesprotokoll generator. `docx_del2.py` (national/under EØS) and `docx_del3.py` (EØS) build Word documents with `python-docx`. `common.py` has shared formatters and activity parsers.
+- **`evalueringsark/`** — Blank Excel-mal (`openpyxl`) for evaluering utenfor appen, poengmodell. Samme regneregler som `evaluation-computations.ts`, uttrykt som Excel-formler. `Layout` eier alle rad-/kolonneposisjoner (brukes også av testene). `build_evaluering_sheet()` tar arknavn, så flere evaluatorer kan legges til senere. Testen regner formlene på nytt i LibreOffice og sammenligner med en Python-referanse. Fargetema inspirert av Punkt (Oslo kommune, `@oslokommune/punkt-css`); `test_kontrast` sjekker WCAG AA for alle farge-par, inkl. betinget formatering.
 - **`analyse/`** — Portfolio analytics CLI (CSV/JSON export from eForms data).
 
 ### Frontend (`src/frontend/`)
