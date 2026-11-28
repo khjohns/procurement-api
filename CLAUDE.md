@@ -40,7 +40,7 @@ PYTHONPATH=src python -m protokoll --id 1795    # specific procurement
 PYTHONPATH=src python -m protokoll --list        # list available
 
 # Blank Excel-mal for evaluering (poengmodell)
-PYTHONPATH=src python -m evalueringsark -o evalueringsark.xlsx --leverandorer 5
+PYTHONPATH=src python -m evalueringsark -o evalueringsark.xlsx --leverandorer 5   # --uten-pris for mal uten Pris
 
 # MCP server (stdio)
 PYTHONPATH=src python -m artifik_mcp

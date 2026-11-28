@@ -40,6 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         default=Layout.underkriterier,
         help=f"maks antall underkriterier per kriterium (1–{Layout.MAX_UNDERKRITERIER})",
     )
+    parser.add_argument(
+        "--uten-pris",
+        action="store_true",
+        help="ikke legg inn Pris som første kriterium (f.eks. minikonkurranse)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -51,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         parser.error(str(e))
 
-    build_workbook(layout).save(args.output)
+    build_workbook(layout, pris=not args.uten_pris).save(args.output)
     print(f"Lagret {args.output}", file=sys.stderr)
     return 0
 

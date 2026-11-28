@@ -741,6 +741,11 @@ def _define_names(wb: Workbook, layout: Layout) -> None:
 
 # Prisvekting gjelder bare når et navngitt kriterium har type Pris
 HAS_PRIS = f'SUMPRODUCT((KritNavn<>"")*(KritType="{TYPE_PRIS}"))>0'
+# Ingen kriterier lagt inn ennå: tomt, eller bare den forhåndsutfylte Pris-raden uten vekt
+KRIT_TOM = (
+    f"OR(COUNTA(KritNavn)=0,AND(SUM(KritVekt)=0,"
+    f'COUNTIFS(KritNavn,"?*",KritType,"<>{TYPE_PRIS}")=0))'
+)
 
 
 # ── Ark: Oppsett ──
@@ -852,7 +857,11 @@ def _build_oppsett(wb: Workbook, layout: Layout) -> None:
 
 
 def _build_kriterier(
-    wb: Workbook, layout: Layout, eval_sheet: str = ARK_EVALUERING
+    wb: Workbook,
+    layout: Layout,
+    eval_sheet: str = ARK_EVALUERING,
+    *,
+    pris: bool = True,
 ) -> None:
     ws = wb.create_sheet(ARK_KRITERIER)
     m = layout.underkriterier
@@ -861,7 +870,12 @@ def _build_kriterier(
         "Tildelingskriterier",
         layout,
         f"Kriterievektene skal summere til 100. Velg antall underkriterier (0–{m}); "
-        "0 betyr at kriteriet vurderes samlet.",
+        "0 betyr at kriteriet vurderes samlet."
+        + (
+            " Pris er lagt inn – tøm raden hvis pris ikke er et kriterium."
+            if pris
+            else ""
+        ),
     )
 
     headers = (
@@ -911,6 +925,7 @@ def _build_kriterier(
         )
         kontroll = (
             f'=IF({name}="",IF(OR(N({vekt})>0,N({ant})>0),"Mangler navn",""),'
+            f'IF(AND({typ}="{TYPE_PRIS}",N({vekt})<=0,{KRIT_TOM}),"",'
             f'IF(SUMPRODUCT(--(KritNavn={name}))>1,"Navnet er brukt flere ganger",'
             f'IF({typ}="","Velg type",'
             f'IF(N({vekt})<=0,"Mangler vekt",'
@@ -921,7 +936,7 @@ def _build_kriterier(
             f'IF(N({subsum})=0,"OK – lik vekt på underkriteriene",'
             f'IF({uten_vekt}>0,"Underkriterium uten vekt",'
             f'IF(ROUND({subsum},6)=100,"OK",'
-            f'"Undervekter summerer til "&ROUND({subsum},2)&" (skal være 100)")))))))))))'
+            f'"Undervekter summerer til "&ROUND({subsum},2)&" (skal være 100)"))))))))))))'
         )
         _style_calc(ws.cell(r, 6, kontroll), color=INK_MUTED, border=B_SEP)
         ws.cell(r, 6).alignment = Alignment(vertical="top", indent=1)
@@ -941,7 +956,7 @@ def _build_kriterier(
         ws.cell(
             s,
             6,
-            f'=IF(COUNTA(A{first}:A{last})=0,"{LEGG_INN_KRITERIER}",'
+            f'=IF({KRIT_TOM},"{LEGG_INN_KRITERIER}",'
             f'IF(ROUND(C{s},6)=100,"OK","Kriterievektene summerer til "&ROUND(C{s},2)&" (skal være 100)"))',
         ),
         bold=True,
@@ -951,6 +966,9 @@ def _build_kriterier(
     ws.cell(s, 6).alignment = Alignment(indent=1)
     for c in (2, 4, 5):
         _style_calc(ws.cell(s, c), border=B_TOTAL, fill=FELT_ACTIVE)
+    if pris:
+        ws.cell(first, 1, TYPE_PRIS)
+        ws.cell(first, 2, TYPE_PRIS)
 
     _validation(
         ws,
@@ -1240,7 +1258,7 @@ def build_evaluering_sheet(
     ws.cell(
         layout.HJ_FREMDRIFT,
         hc,
-        f"=IF({hj(layout.HJ_TOTAL)}=0,IF({HAS_PRIS},"
+        f"=IF({hj(layout.HJ_TOTAL)}=0,IF(AND({HAS_PRIS},NOT({KRIT_TOM})),"
         f'"{BARE_PRIS}","{INGEN_RADER}"),'
         f'"Poeng "&{hj(layout.HJ_POENG)}&"/"&{hj(layout.HJ_TOTAL)}'
         f'&" · Begrunnelser "&{hj(layout.HJ_BEGR)}&"/"&{hj(layout.HJ_TOTAL)})'
@@ -1481,13 +1499,13 @@ def _build_resultat(
         f'&" trenger +"&ROUND(MIN({pmin}),1)&" på "&INDEX({pkrit},{rad})))'
     )
     status = (
-        f'=IF(OR(COUNTA(KritNavn)=0,COUNTIF(LevNavn,"<>")=0),"{STATUS_IKKE_STARTET}",'
+        f'=IF(OR({KRIT_TOM},COUNTIF(LevNavn,"<>")=0),"{STATUS_IKKE_STARTET}",'
         f'IF({kontroll_cell}<>"OK","{STATUS_AVVIK}",'
         f'IF({mangler}>0,"Foreløpig – "&{mangler}&" felt mangler (se Fremdrift)",'
         f'"{STATUS_KOMPLETT}")))'
     )
     kontroller = (
-        f'=IF(COUNTA(KritNavn)=0,"{LEGG_INN_KRITERIER}",'
+        f'=IF({KRIT_TOM},"{LEGG_INN_KRITERIER}",'
         f"IF(NOT({krit_ok}),{_link(ARK_KRITERIER, 'A1', KONTROLL_KRITERIER)},"
         f"IF({pris_mangler}>0,{_link_row(ARK_OPPSETT, pris_rad, KONTROLL_PRIS)},"
         f"IF({hj(layout.HJ_TEKST)}>0,{_link_row(eval_sheet, problem_rad, KONTROLL_TEKST)},"
@@ -1703,7 +1721,7 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
         "p",
         (
             f"2. Kriterier: legg inn tildelingskriteriene med type ({TYPE_KVALITET}/{TYPE_PRIS}), vekt og antall underkriterier. "
-            "Vektene skal summere til 100."
+            "Vektene skal summere til 100. Pris er lagt inn som første kriterium; tøm raden hvis pris ikke skal være med."
         ),
         ARK_KRITERIER,
     ),
@@ -1853,13 +1871,16 @@ def _build_metode(wb: Workbook) -> None:
 # ── Offentlig API ──
 
 
-def build_workbook(layout: Layout | None = None) -> Workbook:
-    """Lag en blank evalueringsmal (poengmodell)."""
+def build_workbook(layout: Layout | None = None, *, pris: bool = True) -> Workbook:
+    """Lag en blank evalueringsmal (poengmodell).
+
+    pris: legg inn Pris som første kriterium (vekt fylles inn av brukeren).
+    """
     layout = layout or Layout()
     wb = Workbook()
     wb.remove(wb.active)
     _build_oppsett(wb, layout)
-    _build_kriterier(wb, layout, ARK_EVALUERING)
+    _build_kriterier(wb, layout, ARK_EVALUERING, pris=pris)
     build_evaluering_sheet(wb, layout, ARK_EVALUERING)
     _build_resultat(wb, layout, ARK_EVALUERING)
     _build_metode(wb)

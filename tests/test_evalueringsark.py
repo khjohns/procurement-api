@@ -130,6 +130,9 @@ def _setup(
     """
     op, kr, ev = wb[ARK_OPPSETT], wb[ARK_KRITERIER], wb[ARK_EVALUERING]
     res = wb[ARK_RESULTAT]
+    # Fjern forhåndsutfylt Pris; testene legger inn egne kriterier
+    kr.cell(layout.krit_row(0), 1).value = None
+    kr.cell(layout.krit_row(0), 2).value = None
     for i, (navn, pris) in enumerate(leverandorer):
         op.cell(layout.lev_row(i), 1, navn)
         op.cell(layout.lev_row(i), 2, pris)
@@ -299,6 +302,12 @@ def test_cli(tmp_path):
     layout = Layout(leverandorer=3, underkriterier=5)
     assert ev.max_column == layout.eval_helper_col
     assert ev.max_row == layout.eval_last
+    kr = openpyxl.load_workbook(out)[ARK_KRITERIER]
+    assert kr.cell(layout.krit_row(0), 1).value == "Pris"
+
+    main(["-o", str(out), "--uten-pris"])
+    kr = openpyxl.load_workbook(out)[ARK_KRITERIER]
+    assert kr.cell(Layout().krit_row(0), 1).value is None
 
 
 def test_cli_ugyldig(capsys):
@@ -646,9 +655,14 @@ def test_kanttilfeller(tmp_path):
     assert _summary(out, "nr2") in (None, "")
 
 
-def test_tom_mal_er_noytral(tmp_path):
+@pytest.mark.parametrize("pris", [True, False])
+def test_tom_mal_er_noytral(tmp_path, pris):
     layout = Layout(leverandorer=2, kriterier=2, underkriterier=2)
-    out = _run(tmp_path, build_workbook(layout))
+    out = _run(tmp_path, build_workbook(layout, pris=pris))
+    kr = out[ARK_KRITERIER]
+    assert kr.cell(layout.krit_row(0), 1).value == ("Pris" if pris else None)
+    # Forhåndsutfylt Pris uten vekt gir ingen advarsel før noe er lagt inn
+    assert kr.cell(layout.krit_row(0), 6).value in (None, "")
     assert out[ARK_KRITERIER].cell(layout.krit_sum_row, 6).value == LEGG_INN_KRITERIER
     for key in ("leder", "nr2", "margin", "robusthet", "vippepunkt"):
         assert _summary(out, key) in (None, ""), key
@@ -661,6 +675,19 @@ def test_tom_mal_er_noytral(tmp_path):
         for k in range(2)
     }
     assert flags == {FLAG_SUB_INAKTIV}
+
+
+def test_forhandsutfylt_pris_i_bruk(tmp_path):
+    """Pris-raden blir et vanlig kriterium så snart noe annet legges inn."""
+    layout = Layout(leverandorer=2, kriterier=2, underkriterier=1)
+    wb = build_workbook(layout)
+    kr = wb[ARK_KRITERIER]
+    kr.cell(layout.krit_row(1), 1, "Kvalitet")
+    kr.cell(layout.krit_row(1), 2, "Kvalitet")
+    kr.cell(layout.krit_row(1), 3, 60)
+    out = _run(tmp_path, wb)
+    assert out[ARK_KRITERIER].cell(layout.krit_row(0), 6).value == "Mangler vekt"
+    assert _summary(out, "kontroll") == KONTROLL_KRITERIER
 
 
 def test_leder_tom_uten_poeng(tmp_path):
