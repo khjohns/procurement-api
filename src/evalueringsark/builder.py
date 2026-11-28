@@ -8,6 +8,9 @@ Malen følger de samme reglene som evalueringsarbeidsflaten i appen
 - Totalscore: Σ(kriteriescore · kriterievekt) / Σ kriterievekter.
 - Tomme poeng teller som 0.
 
+Avvik fra appen: ved lik totalscore får leverandørene samme rangering (RANK),
+mens appen gir fortløpende rangering etter sortering.
+
 Alle resultater er formler, slik at arket regner selv når evaluator fyller inn.
 Evalueringsarket bygges av en egen funksjon med arknavn som parameter, slik at
 flere evaluatorer kan legges til senere uten å endre resten av malen.
@@ -335,19 +338,23 @@ def _build_oppsett(wb: Workbook, layout: Layout) -> None:
         row = layout.lev_row(i)
         _style_input(ws.cell(row, 1))
         _style_input(ws.cell(row, 2), number_format=FMT_NOK)
-        price = f"B{row}"
+        price, valid = f"B{row}", f"D{row}"
+        # Hjelpekolonne (skjult): pris som teller, dvs. leverandør med navn og pris > 0.
+        _style_calc(
+            ws.cell(row, 4, f'=IF(AND(A{row}<>"",N({price})>0),{price},"")'),
+            number_format=FMT_NOK,
+        )
         cell = ws.cell(
             row,
             3,
-            f'=IF(N({price})>0,IFERROR(MAX(0,MIN(10,10-10*({price}-LavestePris)/LavestePris)),""),"")',
+            f'=IF({valid}="","",IFERROR(MAX(0,MIN(10,10-10*({valid}-LavestePris)/LavestePris)),""))',
         )
         _style_calc(cell, number_format="0.00")
 
     ws.cell(layout.pb_row, 1, "Laveste pris (Pb)").font = Font(bold=True)
     prices = f"B{layout.lev_row(0)}:B{layout.lev_last}"
-    pb = ws.cell(
-        layout.pb_row, 2, f'=IFERROR(SMALL({prices},COUNTIF({prices},"<=0")+1),"")'
-    )
+    valid_prices = f"D{layout.lev_row(0)}:D{layout.lev_last}"
+    pb = ws.cell(layout.pb_row, 2, f'=IFERROR(SMALL({valid_prices},1),"")')
     _style_calc(pb, number_format=FMT_NOK, bold=True)
 
     _decimal_validation(
@@ -357,6 +364,9 @@ def _build_oppsett(wb: Workbook, layout: Layout) -> None:
     ws.column_dimensions["A"].width = 34
     ws.column_dimensions["B"].width = 20
     ws.column_dimensions["C"].width = 12
+    ws.column_dimensions["D"].hidden = True
+    lf = layout.lev_row(0)
+    _warn_rule(ws, f"A{lf}:A{layout.lev_last}", f'AND(A{lf}="",B{lf}<>"")')
     ws.freeze_panes = ws.cell(layout.LEV_HEADER + 1, 1)
     _print_setup(ws)
     _protect(ws)
@@ -365,7 +375,9 @@ def _build_oppsett(wb: Workbook, layout: Layout) -> None:
 # ── Ark: Kriterier ──
 
 
-def _build_kriterier(wb: Workbook, layout: Layout) -> None:
+def _build_kriterier(
+    wb: Workbook, layout: Layout, eval_sheet: str = ARK_EVALUERING
+) -> None:
     ws = wb.create_sheet(ARK_KRITERIER)
     _title(
         ws,
@@ -380,8 +392,8 @@ def _build_kriterier(wb: Workbook, layout: Layout) -> None:
             align="right" if c in (3, 4) else "left",
         )
 
-    ea = _rng(ARK_EVALUERING, 1, layout.eval_first, layout.eval_last)
-    ec = _rng(ARK_EVALUERING, 3, layout.eval_first, layout.eval_last)
+    ea = _rng(eval_sheet, 1, layout.eval_first, layout.eval_last)
+    ec = _rng(eval_sheet, 3, layout.eval_first, layout.eval_last)
 
     for j in range(layout.kriterier):
         r = layout.krit_row(j)
@@ -393,18 +405,18 @@ def _build_kriterier(wb: Workbook, layout: Layout) -> None:
             ws.cell(
                 r,
                 4,
-                f'=IF(OR({name}="",{typ}="{TYPE_PRIS}"),"",SUMIF({ea},{name},{ec}))',
+                f'=IF(OR({name}="",{typ}="{TYPE_PRIS}"),"",SUMPRODUCT(--({ea}={name}),{ec}))',
             ),
             number_format="0.0",
         )
         kontroll = (
             f'=IF({name}="",IF(N({vekt})>0,"Mangler navn",""),'
-            f'IF(COUNTIF(KritNavn,{name})>1,"Navnet er brukt flere ganger",'
+            f'IF(SUMPRODUCT(--(KritNavn={name}))>1,"Navnet er brukt flere ganger",'
             f'IF({typ}="","Velg type",'
             f'IF(N({vekt})<=0,"Mangler vekt",'
             f'IF({typ}="{TYPE_PRIS}",'
-            f'IF(COUNTIF({ea},{name})>0,"Pris skal ikke ha rader i Evaluering","OK – prispoeng fra Oppsett"),'
-            f'IF(COUNTIF({ea},{name})=0,"Mangler rader i Evaluering",'
+            f'IF(SUMPRODUCT(--({ea}={name}))>0,"Pris skal ikke ha rader i Evaluering","OK – prispoeng fra Oppsett"),'
+            f'IF(SUMPRODUCT(--({ea}={name}))=0,"Mangler rader i Evaluering",'
             f'IF(ROUND({subsum},6)=100,"OK",'
             f'"Undervekter summerer til "&ROUND({subsum},2)&" (skal være 100)")))))))'
         )
@@ -453,7 +465,7 @@ def build_evaluering_sheet(
 ) -> Worksheet:
     """Bygg ett evalueringsark. Tatt ut som egen funksjon for flere evaluatorer senere."""
     ws = wb.create_sheet(sheet_name)
-    ws["A1"] = "Evaluering"
+    ws["A1"] = sheet_name
     ws["A1"].font = Font(bold=True, size=16, color=INK)
 
     first, last = layout.eval_first, layout.eval_last
@@ -497,8 +509,10 @@ def build_evaluering_sheet(
         _style_input(ws.cell(row, 3), number_format="0.0")
         andel = (
             f'=IF(OR(A{row}="",N(C{row})=0),"",'
-            f"IFERROR(INDEX(KritVekt,MATCH(A{row},KritNavn,0))*C{row}"
-            f'/SUMIF({a_rng},A{row},{c_rng})/SUM(KritVekt)*100,""))'
+            f'IF(SUMPRODUCT(--(KritNavn=A{row}))=0,"",'
+            f"IFERROR(SUMPRODUCT(--(KritNavn=A{row}),KritVekt)*C{row}"
+            f"/SUMPRODUCT(--({a_rng}=A{row}),{c_rng})"
+            f'/SUMPRODUCT(--(KritNavn<>""),KritVekt)*100,"")))'
         )
         _style_calc(ws.cell(row, 4, andel), number_format=FMT_PCT)
         scores = ",".join(f"{c}{row}" for c in score_cols)
@@ -511,14 +525,14 @@ def build_evaluering_sheet(
             _style_input(ws.cell(row, layout.eval_note_col(i)), wrap=True)
 
     # Fremdrift: telles kun for rader med kriterium og leverandører med navn.
-    total = f'COUNTIF({a_rng},"?*")*COUNTIF(LevNavn,"?*")'
+    total = f'COUNTIF({a_rng},"<>")*COUNTIF(LevNavn,"<>")'
     filled_scores = "+".join(
-        f'({_lev_name_ref(layout, i)}<>"")*COUNTIFS({a_rng},"?*",'
+        f'({_lev_name_ref(layout, i)}<>"")*COUNTIFS({a_rng},"<>",'
         f'${score_cols[i]}${first}:${score_cols[i]}${last},"<>")'
         for i in range(layout.leverandorer)
     )
     filled_notes = "+".join(
-        f'({_lev_name_ref(layout, i)}<>"")*COUNTIFS({a_rng},"?*",'
+        f'({_lev_name_ref(layout, i)}<>"")*COUNTIFS({a_rng},"<>",'
         f"${get_column_letter(layout.eval_note_col(i))}${first}:"
         f'${get_column_letter(layout.eval_note_col(i))}${last},"?*")'
         for i in range(layout.leverandorer)
@@ -547,7 +561,9 @@ def build_evaluering_sheet(
     # Relativ referanse fra første celle (E) forskyves til hver celle i alle områdene.
     _score_colors(ws, f"E{first}:E{last} {score_rng}", f"E{first}")
     _warn_rule(
-        ws, f"A{first}:A{last}", f'AND(A{first}<>"",COUNTIF(KritNavn,A{first})=0)'
+        ws,
+        f"A{first}:A{last}",
+        f'AND(A{first}<>"",SUMPRODUCT(--(KritNavn=A{first}))=0)',
     )
 
     for letter, width in zip("ABCDE", (26, 34, 11, 11, 8)):
@@ -620,7 +636,7 @@ def _build_resultat(
         kr = layout.krit_row(j)
         ref = f"'{ARK_KRITERIER}'!$A${kr}"
         _style_calc(ws.cell(r, 1, f'=IF({ref}="","",{ref})'))
-        _style_calc(ws.cell(r, 2, f'=IF($A{r}="","",\'{ARK_KRITERIER}\'!$B${kr})'))
+        _style_calc(ws.cell(r, 2, f'=IF($A{r}="","",\'{ARK_KRITERIER}\'!$B${kr}&"")'))
         _style_calc(
             ws.cell(r, 3, f'=IF($A{r}="","",N(\'{ARK_KRITERIER}\'!$C${kr}))'),
             number_format="0.0",
@@ -637,7 +653,7 @@ def _build_resultat(
             formula = (
                 f'=IF(OR($A{r}="",{name}=""),"",'
                 f'IF($B{r}="{TYPE_PRIS}",{prispoeng},'
-                f'IFERROR(SUMPRODUCT(--({ea}=$A{r}),{ec},{es})/SUMIF({ea},$A{r},{ec}),"")))'
+                f'IFERROR(SUMPRODUCT(--({ea}=$A{r}),{ec},{es})/SUMPRODUCT(--({ea}=$A{r}),{ec}),"")))'
             )
             _style_calc(ws.cell(r, c, formula), number_format=FMT_SCORE)
 
@@ -668,8 +684,19 @@ def _build_resultat(
     headers = f"${lc_first}${h}:${lc_last}${h}"
     krit_kontroll = f"'{ARK_KRITERIER}'!$E${layout.krit_row(0)}:$E${layout.krit_last}"
     krit_sum = f"'{ARK_KRITERIER}'!$E${layout.krit_sum_row}"
+    all_scores = ",".join(
+        _rng(eval_sheet, layout.eval_score_col(i), layout.eval_first, layout.eval_last)
+        for i in range(layout.leverandorer)
+    )
     summary = (
-        ("Vinner", f'=IFERROR(INDEX({headers},MATCH(MAX({totals}),{totals},0)),"")'),
+        (
+            "Vinner",
+            (
+                f'=IF(OR(COUNT({all_scores})=0,COUNT({totals})=0),"",'
+                f'IF(COUNTIF({totals},MAX({totals}))>1,"Delt førsteplass – se rangering",'
+                f'IFERROR(INDEX({headers},MATCH(MAX({totals}),{totals},0)),"")))'
+            ),
+        ),
         ("Margin til nr. 2", f'=IFERROR(LARGE({totals},1)-LARGE({totals},2),"")'),
         ("Fremdrift", f"='{eval_sheet}'!$B${layout.EVAL_STATUS}"),
         (
@@ -784,10 +811,10 @@ def build_workbook(layout: Layout | None = None) -> Workbook:
     wb = Workbook()
     wb.remove(wb.active)
     _build_oppsett(wb, layout)
-    _build_kriterier(wb, layout)
-    build_evaluering_sheet(wb, layout)
+    _build_kriterier(wb, layout, ARK_EVALUERING)
+    build_evaluering_sheet(wb, layout, ARK_EVALUERING)
     _build_vurdering(wb, layout)
-    _build_resultat(wb, layout)
+    _build_resultat(wb, layout, ARK_EVALUERING)
     _build_metode(wb)
     _define_names(wb, layout)
     wb.active = 0

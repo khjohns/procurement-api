@@ -297,3 +297,57 @@ def test_kontroll_fanger_feil(tmp_path):
         out[ARK_RESULTAT].cell(layout.res_summary_first + 3, 2).value
         == "Se arket Kriterier"
     )
+
+
+def test_kanttilfeller(tmp_path):
+    """Jokertegn i navn, pris uten navn, delt førsteplass og manglende type."""
+    layout = Layout(leverandorer=3, kriterier=3, rader=4)
+    wb = build_workbook(layout)
+    op, kr, ev = wb[ARK_OPPSETT], wb[ARK_KRITERIER], wb[ARK_EVALUERING]
+    for i, (navn, pris) in enumerate([("A", 100), ("B", 100), (None, 50)]):
+        op.cell(layout.lev_row(i), 1, navn)
+        op.cell(layout.lev_row(i), 2, pris)
+    for j, (navn, typ, vekt) in enumerate(
+        [("Kvalitet?", "Kvalitet", 50), ("Kvalitet1", None, 20), ("Pris", "Pris", 30)]
+    ):
+        kr.cell(layout.krit_row(j), 1, navn)
+        kr.cell(layout.krit_row(j), 2, typ)
+        kr.cell(layout.krit_row(j), 3, vekt)
+    for k, (krit, vekt, poeng) in enumerate(
+        [("Kvalitet?", 100, (8, 8)), ("Kvalitet1", 100, (2, 2))]
+    ):
+        ev.cell(layout.eval_row(k), 1, krit)
+        ev.cell(layout.eval_row(k), 3, vekt)
+        for i, p in enumerate(poeng):
+            ev.cell(layout.eval_row(k), layout.eval_score_col(i), p)
+    src = tmp_path / "in" / "kant.xlsx"
+    src.parent.mkdir()
+    wb.save(src)
+    out = openpyxl.load_workbook(_recalc(src, tmp_path), data_only=True)
+    res, okr = out[ARK_RESULTAT], out[ARK_KRITERIER]
+
+    # Pris uten leverandørnavn påvirker ikke Pb
+    assert out[ARK_OPPSETT].cell(layout.pb_row, 2).value == 100
+    assert out[ARK_OPPSETT].cell(layout.lev_row(0), 3).value == pytest.approx(10)
+    # "Kvalitet?" matcher ikke "Kvalitet1" som jokertegn
+    assert res.cell(layout.res_row(0), layout.res_lev_col(0)).value == pytest.approx(8)
+    assert okr.cell(layout.krit_row(0), 4).value == pytest.approx(100)
+    assert okr.cell(layout.krit_row(0), 5).value == "OK"
+    # Manglende type vises tomt, ikke 0
+    assert res.cell(layout.res_row(1), 2).value in (None, "")
+    # Delt førsteplass
+    assert (
+        res.cell(layout.res_summary_first, 2).value == "Delt førsteplass – se rangering"
+    )
+
+
+def test_vinner_tom_uten_poeng(tmp_path):
+    layout = Layout(leverandorer=2, kriterier=1, rader=1)
+    wb = build_workbook(layout)
+    wb[ARK_OPPSETT].cell(layout.lev_row(0), 1, "A")
+    wb[ARK_OPPSETT].cell(layout.lev_row(1), 1, "B")
+    src = tmp_path / "in" / "tom.xlsx"
+    src.parent.mkdir()
+    wb.save(src)
+    out = openpyxl.load_workbook(_recalc(src, tmp_path), data_only=True)
+    assert out[ARK_RESULTAT].cell(layout.res_summary_first, 2).value in (None, "")
