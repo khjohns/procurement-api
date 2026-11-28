@@ -38,9 +38,11 @@ Flere evaluatorer er forberedt, ikke bygget: `build_evaluering_sheet`,
 Kriterier og Resultat tar arknavn, men aggregering på tvers av evaluatorark
 må legges til.
 
-Visuelt følger malen «Analysebordet» (`.interface-design/system.md`): varme
-nøytraler, kun kantlinjer for dybde, teal som eneste aksent, og vektlinjen
-(teal venstrekant på kriterier + vektstolper) som signatur.
+Visuelt følger malen strukturen i «Analysebordet» (`.interface-design/system.md`):
+kun kantlinjer for dybde, én aksentfarge, og vektlinjen (venstrekant på kriterier
++ vektstolper) som signatur. Paletten er inspirert av Punkt, Oslo kommunes
+designsystem: mørk blå tekst, lyse grå flater, Oslo-blå vektstolper og blekblå
+kriterierader.
 """
 
 from __future__ import annotations
@@ -114,25 +116,31 @@ POENGSKALA = (
     (0, "Ikke oppfylt eller ikke dokumentert"),
 )
 
-# ── Tokens (Analysebordet, se src/frontend/src/app.css) ──
+# ── Tokens: fargetema inspirert av Punkt, Oslo kommunes designsystem ──
+# Kilde: @oslokommune/punkt-css (dist/css/pkt-tokens.css). Struktur og bruk følger
+# fortsatt Analysebordet (.interface-design/system.md); bare paletten er byttet.
+# Alle tekst/bakgrunn-par holder WCAG AA (≥ 4,5:1) – se test_kontrast.
 
-INK = "1E2530"
-INK_SECONDARY = "4D5666"
-INK_MUTED = "6B6660"
-INK_GHOST = "9A9488"
-CANVAS = "EDEAE4"  # beregnede celler og felt som ikke er i bruk
-FELT_ACTIVE = "E6E3DD"  # summerader
+INK = "2A2859"  # text-body-default (Oslo mørk blå)
+INK_SECONDARY = "4D4D4D"  # brand-neutrals-800
+INK_MUTED = "666666"  # text-placeholder
+INK_GHOST = "6A698B"  # brand-dark-blue-700: felt som ikke er i bruk
+CANVAS = "F2F2F2"  # surface-default-gray: beregnede celler og felt som ikke er i bruk
+FELT_ACTIVE = "E6E6E6"  # surface-strong-gray: summerader
 INPUT_BG = "FFFFFF"  # inndata: hvit, Excel-konvensjon
-WIRE = "CCC8BF"
-WIRE_STRONG = "B8B4AB"
-VEKT = "2B6B7F"
-VEKT_BG = "EBF2F5"  # kriterierader
-VEKT_BAR = "9CC3CE"  # vektstolper og svak vektlinje på underkriterier
-SCORE_HIGH = "3D7A5A"
-SCORE_HIGH_BG = "EDF5F0"
+WIRE = "CCCCCC"  # border-gray
+WIRE_STRONG = "9A9A9A"  # brand-neutrals-500: blokkskiller og summerader
+LINE_DARK = "2A2859"  # border-default: overskrifter, kriterierader og vektlinjen
+VEKT = "1F42AA"  # text-action (varm blå): aksenttekst
+VEKT_BG = "D1F9FF"  # surface-default-pale-blue: kriterierader
+VEKT_BAR = "6FE9FF"  # brand-blue-1000 (Oslo-blå): vektstolper og svak vektlinje
+SCORE_HIGH = "034B45"  # brand-dark-green-1000
+SCORE_HIGH_BG = "C7FDE9"  # brand-green-400: høyeste poeng i raden
 SCORE_MID = INK  # nøytral, som .score-mid i appen
-SCORE_LOW = "8B5A3D"
-WARN = ("8B6914", "FDF6E8")
+SCORE_LOW = "A4281C"  # mørkere variant av brand-red-1000 (rød er for lys som tekst)
+WARN = (INK, "FFE7BC")  # brand-yellow-500 med mørk blå tekst
+TAB_INPUT = "B3F5FF"  # brand-blue-500
+TAB_RESULT = "2A2859"
 
 # Calibri/Consolas følger med Office på både Windows og Mac.
 FONT_UI = "Calibri"
@@ -140,8 +148,9 @@ FONT_DATA = "Consolas"
 
 _WIRE = Side(style="thin", color=WIRE)
 _WIRE_STRONG = Side(style="thin", color=WIRE_STRONG)
-_GROUP_TOP = Side(style="medium", color=WIRE_STRONG)
-_SPINE = Side(style="medium", color=VEKT)
+_LINE_DARK = Side(style="thin", color=LINE_DARK)
+_GROUP_TOP = _LINE_DARK
+_SPINE = Side(style="medium", color=LINE_DARK)
 _SPINE_SOFT = Side(style="thin", color=VEKT_BAR)
 
 B_ROW = Border(bottom=_WIRE)  # rad i tabell: kun skillelinje under
@@ -153,8 +162,8 @@ B_GROUP = Border(top=_GROUP_TOP, bottom=_WIRE)
 B_BLOCK = Border(left=_WIRE_STRONG, bottom=_WIRE)  # start på leverandørblokk
 B_BLOCK_GROUP = Border(left=_WIRE_STRONG, top=_GROUP_TOP, bottom=_WIRE)
 B_SEP = Border(left=_WIRE, bottom=_WIRE)  # tekst etter tall
-B_HEAD = Border(bottom=_WIRE_STRONG)
-B_HEAD_BLOCK = Border(left=_WIRE_STRONG, bottom=_WIRE_STRONG)
+B_HEAD = Border(bottom=_LINE_DARK)
+B_HEAD_BLOCK = Border(left=_WIRE_STRONG, bottom=_LINE_DARK)
 B_TOTAL = Border(top=_WIRE_STRONG, bottom=_WIRE_STRONG)
 
 _UNLOCKED = Protection(locked=False)
@@ -526,7 +535,7 @@ def _hint(ws: Worksheet, row: int, text: str) -> None:
     ws.cell(row, 1, text).font = _font(italic=True, color=INK_MUTED, size=10)
 
 
-def _sheet_defaults(ws: Worksheet, tab: str | None = WIRE_STRONG) -> None:
+def _sheet_defaults(ws: Worksheet, tab: str | None = TAB_INPUT) -> None:
     """Uten rutenett: skillelinjene og vektlinjen skal bære strukturen."""
     ws.sheet_view.showGridLines = False
     if tab:
@@ -653,7 +662,7 @@ def _ghost_unnamed(ws: Worksheet, cell: str, i: int) -> None:
 
 
 def _weight_bars(ws: Worksheet, rng: str) -> None:
-    """Vektstolper i teal – vektlinjen gjort målbar."""
+    """Vektstolper i blå – vektlinjen gjort målbar."""
     ws.conditional_formatting.add(
         rng,
         DataBarRule(
@@ -867,7 +876,7 @@ def _build_kriterier(
         _style_header(
             ws.cell(layout.KRIT_HEADER, c, label),
             align="right" if c in (3, 4, 5) else "left",
-            border=Border(left=_WIRE, bottom=_WIRE_STRONG) if c == 6 else B_HEAD,
+            border=Border(left=_WIRE, bottom=_LINE_DARK) if c == 6 else B_HEAD,
         )
     ws.cell(layout.KRIT_HEADER, 6).alignment = Alignment(vertical="bottom", indent=1)
 
@@ -1550,7 +1559,7 @@ def _build_resultat(
     ws.column_dimensions["C"].width = 14
     # Bare kolonnene fryses; konklusjonen skal ikke spise høyden på en laptop
     ws.freeze_panes = ws.cell(1, layout.RES_FIRST_LEV_COL)
-    _sheet_defaults(ws, tab=VEKT)
+    _sheet_defaults(ws, tab=TAB_RESULT)
     wide = n > layout.MAX_LEV_FIT_WIDTH
     _print_setup(
         ws,
@@ -1772,7 +1781,7 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
         "Hvite celler fylles inn. Grå celler beregnes eller er ikke i bruk. Tonede rader er kriterier.",
         None,
     ),
-    ("p", "Teal kant markerer kriteriene, og teal stolper viser vekt.", None),
+    ("p", "Blå kant markerer kriteriene, og blå stolper viser vekt.", None),
     (
         "p",
         "Poengtall er grønne (≥ 7), nøytrale (4–7) eller brune (< 4). Høyeste poeng i hver rad har tonet bakgrunn.",

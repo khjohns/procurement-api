@@ -805,3 +805,83 @@ def test_kontroller_fanger_inndatafeil(tmp_path, scenario, expected):
         assert evo.cell(layout.HJ_PROBLEM_RAD, layout.eval_helper_col).value == (
             layout.eval_sub_row(0, 1)
         )
+
+
+# ── Kontrast (WCAG 2.1 AA) ──
+
+
+def _rgb(color) -> str | None:
+    if color is None or color.rgb is None or not isinstance(color.rgb, str):
+        return None
+    rgb = color.rgb[-6:].upper()
+    return None if color.rgb in ("00000000",) else rgb
+
+
+def _luminance(hex6: str) -> float:
+    def channel(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (int(hex6[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+
+def contrast(fg: str, bg: str) -> float:
+    hi, lo = sorted((_luminance(fg), _luminance(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def color_pairs(wb):
+    """Alle (tekst, bakgrunn, størrelse, fet, sted) malen kan vise.
+
+    Tar med statiske cellestiler, hver betinget formatering lagt oppå cellene den
+    gjelder, og tekst over vektstolper (stolpefarge som bakgrunn).
+    """
+    for ws in wb.worksheets:
+        cells = {}
+        for row in ws.iter_rows():
+            for c in row:
+                fill = _rgb(c.fill.fgColor) if c.fill.fill_type == "solid" else None
+                cells[c.coordinate] = (
+                    _rgb(c.font.color) or "000000",
+                    fill or "FFFFFF",
+                    c.font.sz or 11,
+                    bool(c.font.b),
+                    c.value is not None,
+                )
+                fg, bg, sz, b, has_value = cells[c.coordinate]
+                if has_value:
+                    yield fg, bg, sz, b, f"{ws.title}!{c.coordinate}"
+        for cf in ws.conditional_formatting:
+            # Første celle i hvert delområde er representativ (samme stil i området)
+            coords = [str(r).split(":")[0] for r in cf.sqref.ranges]
+            for rule in cf.rules:
+                for coord in coords:
+                    fg, bg, sz, b, _ = cells.get(
+                        coord, ("000000", "FFFFFF", 11, False, 0)
+                    )
+                    where = f"{ws.title}!{coord} ({rule.type})"
+                    if rule.type == "dataBar":
+                        yield fg, _rgb(rule.dataBar.color), sz, b, where
+                        continue
+                    dxf = rule.dxf
+                    if dxf is None:
+                        continue
+                    if dxf.font is not None and _rgb(dxf.font.color):
+                        fg = _rgb(dxf.font.color)
+                    if dxf.font is not None and dxf.font.b is not None:
+                        b = bool(dxf.font.b)
+                    if dxf.fill is not None:
+                        bg = _rgb(dxf.fill.fgColor) or _rgb(dxf.fill.bgColor) or bg
+                    yield fg, bg, sz, b, where
+
+
+def test_kontrast():
+    """Alle farge-par holder WCAG AA: 4,5:1, eller 3:1 for stor tekst."""
+    failures = []
+    for fg, bg, size, bold, where in color_pairs(build_workbook(Layout(3, 3, 2))):
+        large = size >= 18 or (bold and size >= 14)
+        need = 3.0 if large else 4.5
+        ratio = contrast(fg, bg)
+        if ratio < need:
+            failures.append(f"{where}: {fg} på {bg} = {ratio:.2f} (krav {need})")
+    assert failures == []
