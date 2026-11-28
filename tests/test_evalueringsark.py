@@ -1,7 +1,8 @@
 """Tester for blank evalueringsmal (poengmodell).
 
-Omberegningstesten fyller malen, lar LibreOffice regne formlene og sammenligner
-med en referanseberegning som speiler `evaluation-computations.ts`.
+Omberegningstestene fyller malen, lar LibreOffice regne formlene og sammenligner
+med en referanseberegning som speiler `evaluation-computations.ts` og
+`sensitivity.svelte.ts`.
 """
 
 from __future__ import annotations
@@ -24,17 +25,23 @@ from evalueringsark.builder import (
     ARK_KRITERIER,
     ARK_OPPSETT,
     ARK_RESULTAT,
-    ARK_VURDERING,
     DELT_FORSTEPLASS,
+    FLAG_SUB_AKTIV,
+    FLAG_SUB_INAKTIV,
     FORELOPIG,
+    IKKE_MULIG,
     INGEN_RADER,
     INPUT_BG,
     KONTROLL_KRITERIER,
     KONTROLL_PRIS,
     KONTROLL_TEKST,
-    KONTROLL_UKJENT,
+    KONTROLL_UBRUKT,
     KONTROLL_UTEN_NAVN,
     LEGG_INN_KRITERIER,
+    MODERAT,
+    ROBUST,
+    SAARBART,
+    STATUS_AVVIK,
     STATUS_IKKE_STARTET,
     STATUS_KOMPLETT,
 )
@@ -43,50 +50,53 @@ from evalueringsark.builder import (
 
 LEVERANDORER = [("Alfa AS", 1_000_000), ("Beta AS", 1_200_000), ("Gamma AS", 900_000)]
 
+# (navn, type, vekt, antall underkriterier)
 KRITERIER = [
-    ("Kvalitet", "Kvalitet", 40),
-    ("Kompetanse", "Kvalitet", 20),
-    ("Gjennomføring", "Kvalitet", 10),
-    ("Pris", "Pris", 30),
+    ("Kvalitet", "Kvalitet", 40, 2),
+    ("Kompetanse", "Kvalitet", 20, 0),
+    ("Gjennomføring", "Kvalitet", 10, 3),
+    ("Pris", "Pris", 30, 0),
 ]
 
-# (kriterium, underkriterium, vekt, poeng per leverandør; None = ikke utfylt)
-RADER = [
-    ("Kvalitet", "Løsning", 60, [8, 6, 5]),
-    ("Kvalitet", "Miljø", 40, [7, 9, 4]),
-    ("Kompetanse", "", 100, [6, 8, 7]),
-    ("Gjennomføring", "Plan", 50, [9, 5, None]),
-    ("Gjennomføring", "Risiko", 30, [6, 7, 8]),
-    ("Gjennomføring", "Organisering", 20, [5, 5, 10]),
-]
+# kriterieindeks → [(underkriterium, vekt, poeng per leverandør; None = ikke utfylt)]
+UNDER = {
+    0: [("Løsning", 60, [8, 6, 5]), ("Miljø", 40, [7, 9, 4])],
+    1: [(None, None, [6, 8, 7])],
+    2: [
+        ("Plan", 50, [9, 5, None]),
+        ("Risiko", 30, [6, 7, 8]),
+        ("Organisering", 20, [5, 5, 10]),
+    ],
+}
 
 
 # ── Referanse (speiler evaluation-computations.ts) ──
 
 
-def _ref_prispoeng() -> list[float]:
-    pb = min(p for _, p in LEVERANDORER if p > 0)
-    return [max(0, min(10, 10 - 10 * (p - pb) / pb)) for _, p in LEVERANDORER]
+def _ref_prispoeng(lev=LEVERANDORER) -> list[float]:
+    pb = min(p for _, p in lev if p and p > 0)
+    return [max(0, min(10, 10 - 10 * (p - pb) / pb)) for _, p in lev]
 
 
-def _ref_group(krit: str, i: int) -> float:
-    rows = [r for r in RADER if r[0] == krit]
-    tw = sum(r[2] for r in rows)
-    return sum((r[3][i] or 0) * r[2] for r in rows) / tw if tw else 0
+def _ref_group(rows, i: int) -> float:
+    weights = [w or 0 for _, w, _ in rows]
+    if sum(weights) == 0:
+        weights = [1] * len(rows)  # lik vekt når ingen undervekter er oppgitt
+    return sum((p[i] or 0) * w for (_, _, p), w in zip(rows, weights)) / sum(weights)
 
 
 def _ref_scores() -> tuple[dict[str, list[float]], list[float]]:
     prispoeng = _ref_prispoeng()
     groups = {
         navn: [
-            prispoeng[i] if typ == "Pris" else _ref_group(navn, i)
+            prispoeng[i] if typ == "Pris" else _ref_group(UNDER[j], i)
             for i in range(len(LEVERANDORER))
         ]
-        for navn, typ, _ in KRITERIER
+        for j, (navn, typ, _, _) in enumerate(KRITERIER)
     }
-    tw = sum(v for *_, v in KRITERIER)
+    tw = sum(k[2] for k in KRITERIER)
     totals = [
-        sum(groups[navn][i] * v for navn, _, v in KRITERIER) / tw
+        sum(groups[k[0]][i] * k[2] for k in KRITERIER) / tw
         for i in range(len(LEVERANDORER))
     ]
     return groups, totals
@@ -95,61 +105,50 @@ def _ref_scores() -> tuple[dict[str, list[float]], list[float]]:
 # ── Hjelpere ──
 
 
-def _fill(path: Path, layout: Layout) -> None:
-    wb = build_workbook(layout)
+def _setup(
+    wb, layout: Layout, leverandorer, kriterier, under, *, kriteriebegrunnelse=True
+) -> None:
+    """Fyll malen.
+
+    under: kriterieindeks → [(navn, vekt, poeng-liste[, begrunnelser])].
+    Uten begrunnelser skrives «Begrunnelse» der det er poeng.
+    """
     op, kr, ev = wb[ARK_OPPSETT], wb[ARK_KRITERIER], wb[ARK_EVALUERING]
-    for i, (navn, pris) in enumerate(LEVERANDORER):
+    for i, (navn, pris) in enumerate(leverandorer):
         op.cell(layout.lev_row(i), 1, navn)
         op.cell(layout.lev_row(i), 2, pris)
-    for j, (navn, typ, vekt) in enumerate(KRITERIER):
+    for j, (navn, typ, vekt, antall) in enumerate(kriterier):
         r = layout.krit_row(j)
         kr.cell(r, 1, navn)
         kr.cell(r, 2, typ)
         kr.cell(r, 3, vekt)
-    for k, (krit, sub, vekt, poeng) in enumerate(RADER):
-        r = layout.eval_row(k)
-        ev.cell(r, 1, krit)
-        ev.cell(r, 2, sub or None)
-        ev.cell(r, 3, vekt)
-        for i, p in enumerate(poeng):
-            if p is not None:
+        kr.cell(r, 4, antall)
+        if kriteriebegrunnelse and antall:
+            for i in range(len(leverandorer)):
+                ev.cell(layout.eval_group_row(j), layout.eval_note_col(i), "Samlet")
+    for j, rows in under.items():
+        for k, row in enumerate(rows):
+            navn, vekt, poeng = row[:3]
+            begr = row[3] if len(row) > 3 else None
+            r = layout.eval_sub_row(j, k)
+            ev.cell(r, 2, navn)
+            ev.cell(r, 3, vekt)
+            for i, p in enumerate(poeng):
                 ev.cell(r, layout.eval_score_col(i), p)
-                ev.cell(r, layout.eval_note_col(i), "Begrunnelse")
+                note = "Begrunnelse" if begr is None else begr[i]
+                if p is not None and note:
+                    ev.cell(r, layout.eval_note_col(i), note)
+
+
+def _fill(path: Path, layout: Layout) -> None:
+    wb = build_workbook(layout)
+    _setup(wb, layout, LEVERANDORER, KRITERIER, UNDER)
     wb.save(path)
 
 
 def _summary(wb, key: str):
     """Verdi i konklusjonsblokken øverst i Resultat."""
-    offset = ["leder", "margin", "status", "kontroll", "fremdrift"].index(key)
-    return wb[ARK_RESULTAT].cell(Layout.RES_SUMMARY_FIRST + offset, 2).value
-
-
-def _setup(wb, layout: Layout, leverandorer, kriterier, rader) -> None:
-    """Fyll malen. rader: (kriterium, vekt, poeng-tuple, begrunnelse-tuple|None)."""
-    op, kr, ev = wb[ARK_OPPSETT], wb[ARK_KRITERIER], wb[ARK_EVALUERING]
-    for i, (navn, pris) in enumerate(leverandorer):
-        op.cell(layout.lev_row(i), 1, navn)
-        op.cell(layout.lev_row(i), 2, pris)
-    for j, (navn, typ, vekt) in enumerate(kriterier):
-        kr.cell(layout.krit_row(j), 1, navn)
-        kr.cell(layout.krit_row(j), 2, typ)
-        kr.cell(layout.krit_row(j), 3, vekt)
-    for k, (krit, vekt, poeng, begr) in enumerate(rader):
-        r = layout.eval_row(k)
-        ev.cell(r, 1, krit)
-        ev.cell(r, 3, vekt)
-        for i, p in enumerate(poeng):
-            ev.cell(r, layout.eval_score_col(i), p)
-            note = "Begrunnelse" if begr is None else begr[i]
-            if p is not None and note:
-                ev.cell(r, layout.eval_note_col(i), note)
-
-
-def _run(tmp_path: Path, wb, name: str = "mal.xlsx"):
-    src = tmp_path / "in" / name
-    src.parent.mkdir(exist_ok=True)
-    wb.save(src)
-    return openpyxl.load_workbook(_recalc(src, tmp_path), data_only=True)
+    return wb[ARK_RESULTAT].cell(Layout().res_summary_row(key), 2).value
 
 
 def _recalc(src: Path, out_dir: Path) -> Path:
@@ -176,19 +175,19 @@ def _recalc(src: Path, out_dir: Path) -> Path:
     return out_dir / src.name
 
 
+def _run(tmp_path: Path, wb, name: str = "mal.xlsx"):
+    src = tmp_path / "in" / name
+    src.parent.mkdir(exist_ok=True)
+    wb.save(src)
+    return openpyxl.load_workbook(_recalc(src, tmp_path), data_only=True)
+
+
 # ── Struktur ──
 
 
 def test_ark_og_navn():
     wb = build_workbook()
-    assert wb.sheetnames == [
-        "Oppsett",
-        "Kriterier",
-        "Evaluering",
-        "Vurdering",
-        "Resultat",
-        "Metode",
-    ]
+    assert wb.sheetnames == ["Oppsett", "Kriterier", "Evaluering", "Resultat", "Metode"]
     for name in (
         "LevNavn",
         "LevGyldigPris",
@@ -196,7 +195,6 @@ def test_ark_og_navn():
         "KritNavn",
         "KritType",
         "KritVekt",
-        "KvalListe",
     ):
         assert name in wb.defined_names
     assert all(ws.protection.sheet for ws in wb.worksheets)
@@ -204,25 +202,24 @@ def test_ark_og_navn():
 
 
 def test_layout_dimensjoner():
-    layout = Layout(leverandorer=3, kriterier=4, rader=10)
-    wb = build_workbook(layout)
-    ev = wb[ARK_EVALUERING]
-    assert ev.cell(layout.EVAL_HEADER, layout.eval_score_col(2)).value.startswith(
-        "=IF("
-    )
-    assert ev.max_column == layout.eval_helper_col
-    assert ev.column_dimensions[
-        openpyxl.utils.get_column_letter(layout.eval_helper_col)
-    ].hidden
+    layout = Layout(leverandorer=3, kriterier=4, underkriterier=3)
+    ev = build_workbook(layout)[ARK_EVALUERING]
+    assert layout.eval_group_row(1) == layout.eval_sub_row(0, 2) + 1
     assert ev.max_row == layout.eval_last
-    assert wb[ARK_VURDERING].cell(layout.VURD_HEADER, layout.vurd_samlet_col).value == (
-        "SAMLET VURDERING"
-    )
-    # Ingen fast radhøyde på evalueringsrader: raden skal vokse med teksten
+    assert ev.max_column == layout.eval_helper_col
+    for c in (layout.eval_flag_col, layout.eval_weight_col, layout.eval_helper_col):
+        assert ev.column_dimensions[openpyxl.utils.get_column_letter(c)].hidden
+    # Kriterieraden henter navn fra Kriterier; underkriterienavn er inndata
+    assert ev.cell(layout.eval_group_row(0), 2).value.startswith("=IF(")
+    assert ev.cell(layout.eval_sub_row(0, 0), 2).protection.locked is False
+    # Begrunnelse for hele kriteriet er inndata på kriterieraden
+    group_note = ev.cell(layout.eval_group_row(0), layout.eval_note_col(0))
+    assert group_note.protection.locked is False
+    # Ingen fast radhøyde: raden skal vokse med teksten
     assert ev.row_dimensions[layout.eval_first].height is None
 
 
-@pytest.mark.parametrize("size", [(1, 1, 1), (5, 8, 40), (20, 30, 300)])
+@pytest.mark.parametrize("size", [(1, 1, 1), (5, 6, 5), (20, 30, 15)])
 def test_beskyttelse_alle_ark(size):
     """Alle formler låst, alle hvite inndataceller ulåst, på alle ark."""
     wb = build_workbook(Layout(*size))
@@ -243,12 +240,11 @@ def test_valideringer_haandheves():
     dvs = [dv for ws in wb.worksheets for dv in ws.data_validations.dataValidation]
     assert len(dvs) >= 7
     assert all(dv.showErrorMessage for dv in dvs)
-    lists = [dv.formula1 for dv in dvs if dv.type == "list"]
-    assert "KvalListe" in lists  # uten ledende '='
+    assert any(dv.type == "whole" for dv in dvs)  # antall underkriterier
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{"leverandorer": 0}, {"kriterier": 31}, {"rader": 0}]
+    "kwargs", [{"leverandorer": 0}, {"kriterier": 31}, {"underkriterier": 16}]
 )
 def test_ugyldig_layout(kwargs):
     with pytest.raises(ValueError):
@@ -257,9 +253,11 @@ def test_ugyldig_layout(kwargs):
 
 def test_cli(tmp_path):
     out = tmp_path / "mal.xlsx"
-    assert main(["-o", str(out), "--leverandorer", "3"]) == 0
+    assert main(["-o", str(out), "--leverandorer", "3", "--underkriterier", "4"]) == 0
     ev = openpyxl.load_workbook(out)[ARK_EVALUERING]
-    assert ev.max_column == Layout(leverandorer=3).eval_helper_col
+    layout = Layout(leverandorer=3, underkriterier=4)
+    assert ev.max_column == layout.eval_helper_col
+    assert ev.max_row == layout.eval_last
 
 
 # ── Omberegning ──
@@ -268,9 +266,8 @@ def test_cli(tmp_path):
 @pytest.fixture(scope="module")
 def beregnet(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("evalueringsark")
-    layout = Layout(
-        leverandorer=4, kriterier=6, rader=12
-    )  # tomme rader/kolonner med vilje
+    # Tomme leverandør-, kriterie- og underkriterieplasser med vilje
+    layout = Layout(leverandorer=4, kriterier=6, underkriterier=4)
     src = tmp / "in" / "mal.xlsx"
     src.parent.mkdir()
     _fill(src, layout)
@@ -289,33 +286,37 @@ def test_prispoeng(beregnet):
 
 def test_gruppescore_og_total(beregnet):
     layout, wb = beregnet
-    res = wb[ARK_RESULTAT]
+    res, ev = wb[ARK_RESULTAT], wb[ARK_EVALUERING]
     groups, totals = _ref_scores()
     for j, (navn, *_rest) in enumerate(KRITERIER):
-        r = layout.res_row(j)
+        r, g = layout.res_row(j), layout.eval_group_row(j)
         assert res.cell(r, 1).value == navn
+        assert ev.cell(g, 2).value == navn
         for i in range(len(LEVERANDORER)):
-            assert res.cell(r, layout.res_lev_col(i)).value == pytest.approx(
-                groups[navn][i]
-            )
+            expected = pytest.approx(groups[navn][i])
+            assert res.cell(r, layout.res_lev_col(i)).value == expected
+            assert ev.cell(g, layout.eval_score_col(i)).value == expected
     for i, expected in enumerate(totals):
-        assert res.cell(
-            layout.res_total_row, layout.res_lev_col(i)
-        ).value == pytest.approx(expected)
+        total = res.cell(layout.res_total_row, layout.res_lev_col(i)).value
+        assert total == pytest.approx(expected)
     # Leverandør uten navn gir tom kolonne
     assert res.cell(layout.res_total_row, layout.res_lev_col(3)).value in (None, "")
 
 
-def test_vurdering_viser_kriteriescore(beregnet):
+def test_rader_etter_antall(beregnet):
     layout, wb = beregnet
-    vu = wb[ARK_VURDERING]
-    groups, _ = _ref_scores()
-    for j, (navn, *_rest) in enumerate(KRITERIER):
-        assert vu.cell(layout.vurd_row(j), 1).value == navn
-        for i in range(len(LEVERANDORER)):
-            assert vu.cell(
-                layout.vurd_row(j), layout.vurd_score_col(i)
-            ).value == pytest.approx(groups[navn][i])
+    ev = wb[ARK_EVALUERING]
+
+    def flag(j, k):
+        return ev.cell(layout.eval_sub_row(j, k), layout.eval_flag_col).value
+
+    assert [flag(0, k) for k in range(4)] == [1, 1, 0, 0]  # antall 2
+    assert [flag(1, k) for k in range(4)] == [1, 0, 0, 0]  # antall 0: én rad
+    assert [flag(3, k) for k in range(4)] == [0, 0, 0, 0]  # pris
+    assert [flag(4, k) for k in range(4)] == [0, 0, 0, 0]  # tom plass
+    assert ev.cell(layout.eval_sub_row(0, 1), 1).value == "1.2"
+    assert ev.cell(layout.eval_sub_row(1, 0), 1).value == "–"
+    assert ev.cell(layout.eval_sub_row(0, 2), 1).value in (None, "")
 
 
 def test_rangering_og_oppsummering(beregnet):
@@ -325,79 +326,149 @@ def test_rangering_og_oppsummering(beregnet):
     order = sorted(range(len(totals)), key=lambda i: -totals[i])
     for rank, i in enumerate(order, start=1):
         assert res.cell(layout.res_rank_row, layout.res_lev_col(i)).value == rank
-    # Ett poeng mangler: resultatet er foreløpig
+    margin = totals[order[0]] - totals[order[1]]
+    # Ett poeng og én begrunnelse mangler: resultatet er foreløpig
     assert _summary(wb, "leder") == LEVERANDORER[order[0]][0] + FORELOPIG
-    assert _summary(wb, "margin") == pytest.approx(totals[order[0]] - totals[order[1]])
-    assert _summary(wb, "status") == "Foreløpig – 1 poeng og 1 begrunnelser mangler"
+    assert _summary(wb, "margin") == pytest.approx(margin)
+    if margin >= ROBUST[0]:
+        expected_rob = ROBUST[1]
+    elif margin >= MODERAT[0]:
+        expected_rob = MODERAT[1]
+    else:
+        expected_rob = SAARBART
+    assert _summary(wb, "robusthet") == expected_rob
+    assert _summary(wb, "status") == "Foreløpig – 2 felt mangler (se Fremdrift)"
     assert _summary(wb, "kontroll") == "OK"
-    assert _summary(wb, "fremdrift") == "17 av 18 poeng · 17 av 18 begrunnelser"
+    assert _summary(wb, "fremdrift") == (
+        "17 av 18 poeng · 17 av 18 begrunnelser · 6 av 6 kriterievurderinger"
+    )
 
 
-def test_andel_av_total_summerer_til_kvalitetsandel(beregnet):
+def test_andel_av_total(beregnet):
     layout, wb = beregnet
     ev = wb[ARK_EVALUERING]
-    andeler = [ev.cell(layout.eval_row(k), 4).value for k in range(len(RADER))]
-    assert sum(andeler) == pytest.approx(70)  # kvalitet = 100 − prisvekt
-    assert andeler[0] == pytest.approx(40 * 0.6)
-
-
-def test_kvalitetsliste_uten_pris_og_hull(beregnet):
-    layout, wb = beregnet
-    kr = wb[ARK_KRITERIER]
-    liste = [
-        kr.cell(layout.krit_row(j), layout.KRIT_KVAL_COL).value
-        for j in range(layout.kriterier)
+    grupper = [
+        ev.cell(layout.eval_group_row(j), 4).value for j in range(len(KRITERIER))
     ]
-    assert [v for v in liste if v] == ["Kvalitet", "Kompetanse", "Gjennomføring"]
+    assert grupper == pytest.approx([40, 20, 10, 30])
+    under = [
+        ev.cell(layout.eval_sub_row(j, k), 4).value
+        for j, rows in UNDER.items()
+        for k in range(len(rows))
+    ]
+    assert sum(under) == pytest.approx(70)  # kvalitet = 100 − prisvekt
+    assert under[0] == pytest.approx(40 * 0.6)
 
 
-def test_kontroll_fanger_feil(tmp_path):
-    layout = Layout(leverandorer=2, kriterier=3, rader=4)
+def test_sensitivitet(beregnet):
+    layout, wb = beregnet
+    res = wb[ARK_RESULTAT]
+    groups, totals = _ref_scores()
+    lead = max(range(len(totals)), key=lambda i: totals[i])
+    sw = sum(k[2] for k in KRITERIER)
+    for j, (navn, typ, w, _) in enumerate(KRITERIER):
+        s_l = groups[navn][lead]
+        for i in range(len(LEVERANDORER)):
+            poeng = res.cell(layout.sens_poeng_row(j), layout.res_lev_col(i)).value
+            vekt = res.cell(layout.sens_vekt_row(j), layout.res_lev_col(i)).value
+            if i == lead:
+                assert poeng in ("–", None, "") and vekt == "–"
+                continue
+            s_i = groups[navn][i]
+            # Poeng som må til
+            if typ == "Pris":
+                assert poeng in (None, "")
+            else:
+                delta = (totals[lead] - totals[i]) * sw / w
+                if s_i + delta > 10:
+                    assert poeng == IKKE_MULIG
+                else:
+                    assert poeng == pytest.approx(delta)
+            # Vekt som snur (som sensitivity.svelte.ts)
+            other_i = totals[i] * sw - w * s_i
+            other_l = totals[lead] * sw - w * s_l
+            if abs(s_l - s_i) < 1e-4:
+                assert vekt in (None, "")
+                continue
+            flip = (other_i - other_l) / (s_l - s_i)
+            if 0 <= flip <= 100:
+                assert vekt == pytest.approx(flip)
+            else:
+                assert vekt in (None, "")
+    # Ubrukt leverandørkolonne er tom
+    assert res.cell(layout.sens_poeng_row(0), layout.res_lev_col(3)).value in (None, "")
+
+
+def test_lik_vekt_uten_undervekter(tmp_path):
+    layout = Layout(leverandorer=2, kriterier=1, underkriterier=3)
+    wb = build_workbook(layout)
+    _setup(
+        wb,
+        layout,
+        [("A", None), ("B", None)],
+        [("Kvalitet", "Kvalitet", 100, 3)],
+        {0: [("a", None, [9, 3]), ("b", None, [6, 3]), ("c", None, [3, 9])]},
+    )
+    out = _run(tmp_path, wb)
+    ev, g = out[ARK_EVALUERING], layout.eval_group_row(0)
+    assert ev.cell(g, layout.eval_score_col(0)).value == pytest.approx(6)
+    assert ev.cell(g, layout.eval_score_col(1)).value == pytest.approx(5)
+    assert (
+        out[ARK_KRITERIER].cell(layout.krit_row(0), 6).value
+        == "OK – lik vekt på underkriteriene"
+    )
+    assert _summary(out, "status") == STATUS_KOMPLETT
+
+
+def test_kontroll_i_kriterier(tmp_path):
+    layout = Layout(leverandorer=1, kriterier=4, underkriterier=3)
     wb = build_workbook(layout)
     _setup(
         wb,
         layout,
         [],
         [
-            ("Kvalitet", "Kvalitet", 50),
-            ("Pris", "Pris", 30),
-            ("Service", "Kvalitet", 10),
+            ("Kvalitet", "Kvalitet", 50, 2),
+            ("Pris", "Pris", 30, 0),
+            ("Service", "Kvalitet", 10, 0),
+            ("Ett", "Kvalitet", 5, 1),
         ],
-        [("Kvalitet", 70, (), None), ("Pris", 100, (), None)],
+        {0: [("a", 50, []), ("b", 20, [])], 3: [("x", 40, [])]},
     )
     out = _run(tmp_path, wb)
-    kontroll = [out[ARK_KRITERIER].cell(layout.krit_row(j), 5).value for j in range(3)]
+    kontroll = [out[ARK_KRITERIER].cell(layout.krit_row(j), 6).value for j in range(4)]
     assert kontroll == [
         "Undervekter summerer til 70 (skal være 100)",
-        "Pris skal ikke ha rader i Evaluering",
-        "Mangler rader i Evaluering",
+        "OK – prispoeng fra Oppsett",
+        "OK – vurderes samlet",
+        "OK",  # ett underkriterium trenger ingen undervekt
     ]
     assert (
         out[ARK_KRITERIER]
-        .cell(layout.krit_sum_row, 5)
-        .value.startswith("Kriterievektene summerer til 90")
+        .cell(layout.krit_sum_row, 6)
+        .value.startswith("Kriterievektene summerer til 95")
     )
     assert _summary(out, "kontroll") == KONTROLL_KRITERIER
 
 
 def test_kontroll_grener_i_kriterier(tmp_path):
-    layout = Layout(leverandorer=1, kriterier=5, rader=1)
+    layout = Layout(leverandorer=1, kriterier=5, underkriterier=1)
     wb = build_workbook(layout)
     _setup(
         wb,
         layout,
         [],
         [
-            (None, "Kvalitet", 10),
-            ("Dobbel", "Kvalitet", 10),
-            ("Dobbel", "Kvalitet", 10),
-            ("Utype", None, 10),
-            ("Uvekt", "Kvalitet", None),
+            (None, "Kvalitet", 10, 0),
+            ("Dobbel", "Kvalitet", 10, 0),
+            ("Dobbel", "Kvalitet", 10, 0),
+            ("Utype", None, 10, 0),
+            ("Uvekt", "Kvalitet", None, 0),
         ],
-        [],
+        {},
     )
     out = _run(tmp_path, wb)
-    kontroll = [out[ARK_KRITERIER].cell(layout.krit_row(j), 5).value for j in range(5)]
+    kontroll = [out[ARK_KRITERIER].cell(layout.krit_row(j), 6).value for j in range(5)]
     assert kontroll == [
         "Mangler navn",
         "Navnet er brukt flere ganger",
@@ -408,15 +479,19 @@ def test_kontroll_grener_i_kriterier(tmp_path):
 
 
 def test_kanttilfeller(tmp_path):
-    """Jokertegn i navn, pris uten navn, delt førsteplass og manglende type."""
-    layout = Layout(leverandorer=3, kriterier=3, rader=4)
+    """Pris uten navn, delt førsteplass og manglende type."""
+    layout = Layout(leverandorer=3, kriterier=3, underkriterier=2)
     wb = build_workbook(layout)
     _setup(
         wb,
         layout,
         [("A", 100), ("B", 100), (None, 50)],
-        [("Kvalitet?", "Kvalitet", 50), ("Kvalitet1", None, 20), ("Pris", "Pris", 30)],
-        [("Kvalitet?", 100, (8, 8), None), ("Kvalitet1", 100, (2, 2), None)],
+        [
+            ("Kvalitet?", "Kvalitet", 50, 0),
+            ("Kvalitet1", None, 20, 0),
+            ("Pris", "Pris", 30, 0),
+        ],
+        {0: [(None, None, [8, 8])], 1: [(None, None, [2, 2])]},
     )
     out = _run(tmp_path, wb)
     res, okr = out[ARK_RESULTAT], out[ARK_KRITERIER]
@@ -424,10 +499,8 @@ def test_kanttilfeller(tmp_path):
     # Pris uten leverandørnavn påvirker ikke Pb
     assert out[ARK_OPPSETT].cell(layout.pb_row, 2).value == 100
     assert out[ARK_OPPSETT].cell(layout.lev_row(0), 3).value == pytest.approx(10)
-    # "Kvalitet?" matcher ikke "Kvalitet1" som jokertegn
     assert res.cell(layout.res_row(0), layout.res_lev_col(0)).value == pytest.approx(8)
-    assert okr.cell(layout.krit_row(0), 4).value == pytest.approx(100)
-    assert okr.cell(layout.krit_row(0), 5).value == "OK"
+    assert okr.cell(layout.krit_row(0), 6).value == "OK – vurderes samlet"
     # Manglende type vises tomt, ikke 0
     assert res.cell(layout.res_row(1), 2).value in (None, "")
     # Delt førsteplass, foreløpig fordi Kriterier har avvik (Velg type)
@@ -435,41 +508,49 @@ def test_kanttilfeller(tmp_path):
 
 
 def test_tom_mal_er_noytral(tmp_path):
-    layout = Layout(leverandorer=2, kriterier=2, rader=2)
+    layout = Layout(leverandorer=2, kriterier=2, underkriterier=2)
     out = _run(tmp_path, build_workbook(layout))
-    assert out[ARK_KRITERIER].cell(layout.krit_sum_row, 5).value == LEGG_INN_KRITERIER
+    assert out[ARK_KRITERIER].cell(layout.krit_sum_row, 6).value == LEGG_INN_KRITERIER
     assert _summary(out, "leder") in (None, "")
+    assert _summary(out, "robusthet") in (None, "")
     assert _summary(out, "status") == STATUS_IKKE_STARTET
     assert _summary(out, "kontroll") == LEGG_INN_KRITERIER
     assert _summary(out, "fremdrift") == INGEN_RADER
+    flags = {
+        out[ARK_EVALUERING].cell(layout.eval_sub_row(j, k), layout.eval_flag_col).value
+        for j in range(2)
+        for k in range(2)
+    }
+    assert flags == {FLAG_SUB_INAKTIV}
 
 
 def test_leder_tom_uten_poeng(tmp_path):
-    layout = Layout(leverandorer=2, kriterier=1, rader=1)
+    layout = Layout(leverandorer=2, kriterier=1, underkriterier=1)
     wb = build_workbook(layout)
-    _setup(wb, layout, [("A", None), ("B", None)], [], [])
+    _setup(wb, layout, [("A", None), ("B", None)], [], {})
     assert _summary(_run(tmp_path, wb), "leder") in (None, "")
 
 
 def test_kun_pris_er_komplett(tmp_path):
-    layout = Layout(leverandorer=2, kriterier=1, rader=1)
+    layout = Layout(leverandorer=2, kriterier=1, underkriterier=1)
     wb = build_workbook(layout)
-    _setup(wb, layout, [("A", 100), ("B", 150)], [("Pris", "Pris", 100)], [])
+    _setup(wb, layout, [("A", 100), ("B", 150)], [("Pris", "Pris", 100, 0)], {})
     out = _run(tmp_path, wb)
     assert _summary(out, "status") == STATUS_KOMPLETT
     assert _summary(out, "leder") == "A"
     assert _summary(out, "margin") == pytest.approx(5)
+    assert _summary(out, "robusthet") == ROBUST[1]
 
 
 def test_en_leverandor(tmp_path):
-    layout = Layout(leverandorer=1, kriterier=1, rader=1)
+    layout = Layout(leverandorer=1, kriterier=1, underkriterier=1)
     wb = build_workbook(layout)
     _setup(
         wb,
         layout,
         [("A", None)],
-        [("Kvalitet", "Kvalitet", 100)],
-        [("Kvalitet", 100, (8,), None)],
+        [("Kvalitet", "Kvalitet", 100, 0)],
+        {0: [(None, None, [8])]},
     )
     out = _run(tmp_path, wb)
     assert out[ARK_RESULTAT].cell(layout.res_rank_row, layout.res_lev_col(0)).value == 1
@@ -484,27 +565,41 @@ def test_en_leverandor(tmp_path):
         ("pris_mangler", KONTROLL_PRIS),
         ("pris_som_tekst", KONTROLL_PRIS),
         ("poeng_som_tekst", KONTROLL_TEKST),
-        ("ukjent_kriterium", KONTROLL_UKJENT),
         ("poeng_uten_navn", KONTROLL_UTEN_NAVN),
+        ("innhold_i_ubrukt_rad", KONTROLL_UBRUKT),
     ],
 )
 def test_kontroller_fanger_inndatafeil(tmp_path, scenario, expected):
-    layout = Layout(leverandorer=3, kriterier=2, rader=3)
+    layout = Layout(leverandorer=3, kriterier=2, underkriterier=2)
     wb = build_workbook(layout)
     lev = [("A", 100), ("B", 120)]
-    rader = [("Kvalitet", 100, (5, 9), None)]
+    under = {0: [(None, None, [5, 9])]}
     if scenario == "pris_mangler":
         lev[1] = ("B", None)
     elif scenario == "pris_som_tekst":
         lev[1] = ("B", "1 000 000")
     elif scenario == "poeng_som_tekst":
-        rader = [("Kvalitet", 100, (5, "9"), None)]
-    elif scenario == "ukjent_kriterium":
-        rader.append(("Kvalitet ", 100, (5, 5), None))
+        under = {0: [(None, None, [5, "9"])]}
     elif scenario == "poeng_uten_navn":
-        rader = [("Kvalitet", 100, (5, 9, 7), None)]
-    _setup(wb, layout, lev, [("Kvalitet", "Kvalitet", 50), ("Pris", "Pris", 50)], rader)
+        under = {0: [(None, None, [5, 9, 7])]}
+    elif scenario == "innhold_i_ubrukt_rad":
+        # Antall 0 gir én rad; rad 2 er ikke i bruk
+        under = {0: [(None, None, [5, 9]), ("Glemt", None, [7, 7])]}
+    _setup(
+        wb,
+        layout,
+        lev,
+        [("Kvalitet", "Kvalitet", 50, 0), ("Pris", "Pris", 50, 0)],
+        under,
+    )
     out = _run(tmp_path, wb)
     assert _summary(out, "kontroll") == expected
-    assert _summary(out, "status") == "Avvik – se Kontroller"
+    assert _summary(out, "status") == STATUS_AVVIK
     assert _summary(out, "leder").endswith(FORELOPIG)
+    if scenario == "innhold_i_ubrukt_rad":
+        ev = out[ARK_EVALUERING]
+        flags = [
+            ev.cell(layout.eval_sub_row(0, k), layout.eval_flag_col).value
+            for k in range(2)
+        ]
+        assert flags == [FLAG_SUB_AKTIV, FLAG_SUB_INAKTIV]

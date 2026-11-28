@@ -2,7 +2,7 @@
 
 Usage:
     python -m evalueringsark                          # evalueringsark.xlsx, 5 leverandører
-    python -m evalueringsark -o mal.xlsx --leverandorer 8 --kriterier 10 --rader 60
+    python -m evalueringsark -o mal.xlsx --leverandorer 8 --kriterier 10 --underkriterier 6
 """
 
 from __future__ import annotations
@@ -35,16 +35,18 @@ def main(argv: list[str] | None = None) -> int:
         help=f"antall kriterierader (1–{Layout.MAX_KRITERIER})",
     )
     parser.add_argument(
-        "--rader",
+        "--underkriterier",
         type=int,
-        default=Layout.rader,
-        help=f"antall evalueringsrader (1–{Layout.MAX_RADER})",
+        default=Layout.underkriterier,
+        help=f"maks antall underkriterier per kriterium (1–{Layout.MAX_UNDERKRITERIER})",
     )
     args = parser.parse_args(argv)
 
     try:
         layout = Layout(
-            leverandorer=args.leverandorer, kriterier=args.kriterier, rader=args.rader
+            leverandorer=args.leverandorer,
+            kriterier=args.kriterier,
+            underkriterier=args.underkriterier,
         )
     except ValueError as e:
         parser.error(str(e))

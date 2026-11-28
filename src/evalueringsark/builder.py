@@ -5,11 +5,22 @@ Malen følger de samme reglene som evalueringsarbeidsflaten i appen
 
 - Prispoeng: 10 − 10·(Pe − Pb)/Pb, begrenset til [0, 10]. Pb er laveste pris > 0.
 - Kriteriescore: vektet snitt av underkriteriene. Undervektene normaliseres.
+  Er ingen undervekter oppgitt, vektes underkriteriene likt.
 - Totalscore: Σ(kriteriescore · kriterievekt) / Σ kriterievekter.
 - Tomme poeng teller som 0.
 
 Avvik fra appen: ved lik totalscore får leverandørene samme rangering (RANK),
 mens appen gir fortløpende rangering etter sortering.
+
+Evalueringsarket er bygget i blokker, én per kriterium, som matrisen i appen:
+en kriterierad (navn og vekt hentet fra Kriterier, kriteriescore, begrunnelse
+for hele kriteriet og samlet vurdering) og et valgt antall underkriterierader.
+Antall velges per kriterium i Kriterier; rader utover antallet dempes og
+regnes ikke med.
+
+Sensitiviteten i Resultat følger `sensitivity.svelte.ts`: robusthet etter
+margin, og vekt som snur rangeringen mellom høyest rangerte og hver utfordrer.
+I tillegg vises hvor mange poeng utfordreren må hente på hvert kriterium.
 
 Alle resultater er formler, slik at arket regner selv når evaluator fyller inn.
 Fordi tomme poeng teller som 0, sier Resultat «foreløpig» til alt er utfylt, og
@@ -21,7 +32,7 @@ må legges til.
 
 Visuelt følger malen «Analysebordet» (`.interface-design/system.md`): varme
 nøytraler, kun kantlinjer for dybde, teal som eneste aksent, og vektlinjen
-(teal venstrekant på kriteriekolonnen + vektstolper) som signatur.
+(teal venstrekant på kriterier + vektstolper) som signatur.
 """
 
 from __future__ import annotations
@@ -43,7 +54,6 @@ from openpyxl.worksheet.worksheet import Worksheet
 ARK_OPPSETT = "Oppsett"
 ARK_KRITERIER = "Kriterier"
 ARK_EVALUERING = "Evaluering"
-ARK_VURDERING = "Vurdering"
 ARK_RESULTAT = "Resultat"
 ARK_METODE = "Metode"
 
@@ -55,14 +65,29 @@ STATUS_IKKE_STARTET = "Ikke startet"
 STATUS_KOMPLETT = "Komplett"
 STATUS_AVVIK = "Avvik – se Kontroller"
 LEGG_INN_KRITERIER = "Legg inn kriterier"
-INGEN_RADER = "Ingen rader ennå"
+INGEN_RADER = "Ingen poengrader"
 DELT_FORSTEPLASS = "Delt førsteplass – se rangering"
 FORELOPIG = " (foreløpig)"
+IKKE_MULIG = "ikke mulig"
 KONTROLL_KRITERIER = "Avvik i Kriterier →"
 KONTROLL_PRIS = "Leverandør mangler gyldig pris →"
-KONTROLL_UKJENT = "Ukjent kriterium i Evaluering →"
 KONTROLL_TEKST = "Poeng lagt inn som tekst →"
 KONTROLL_UTEN_NAVN = "Poeng gitt til leverandør uten navn →"
+KONTROLL_UBRUKT = "Innhold i rader som ikke er i bruk →"
+
+# Robusthet etter margin, som i appen (sensitivity.svelte.ts)
+ROBUST = (0.5, "Robust")
+MODERAT = (0.2, "Moderat robust")
+SAARBART = "Sårbart"
+
+# Radtyper i skjult flaggkolonne i Evaluering
+FLAG_SUB_INAKTIV = 0
+FLAG_SUB_AKTIV = 1
+FLAG_KRIT_VURDERES = (
+    2  # kvalitetskriterium med underkriterier: krever kriterievurdering
+)
+FLAG_KRIT_ENKEL = 3  # pris, eller kriterium som vurderes samlet
+FLAG_KRIT_UBRUKT = 4
 
 # Forslag til poengskala; kan endres i Oppsett.
 POENGSKALA = (
@@ -79,13 +104,13 @@ INK_SECONDARY = "4D5666"
 INK_MUTED = "6B6660"
 INK_GHOST = "9A9488"
 CANVAS = "EDEAE4"  # beregnede celler
-FELT_ACTIVE = "E6E3DD"  # summerader
+FELT_ACTIVE = "E6E3DD"  # summerader, rader som ikke er i bruk
 INPUT_BG = "FFFFFF"  # inndata: hvit, Excel-konvensjon
 WIRE = "CCC8BF"
 WIRE_STRONG = "B8B4AB"
 VEKT = "2B6B7F"
-VEKT_BG = "EBF2F5"
-VEKT_BAR = "9CC3CE"  # vektstolper: lys teal, tallet skal fortsatt lese
+VEKT_BG = "EBF2F5"  # kriterierader
+VEKT_BAR = "9CC3CE"  # vektstolper og svak vektlinje på underkriterier
 SCORE_HIGH = "3D7A5A"
 SCORE_HIGH_BG = "EDF5F0"
 SCORE_MID = "6B7A5A"
@@ -99,11 +124,16 @@ FONT_DATA = "Consolas"
 _WIRE = Side(style="thin", color=WIRE)
 _WIRE_STRONG = Side(style="thin", color=WIRE_STRONG)
 _SPINE = Side(style="medium", color=VEKT)
+_SPINE_SOFT = Side(style="thin", color=VEKT_BAR)
 
 B_ROW = Border(bottom=_WIRE)  # rad i tabell: kun skillelinje under
 B_BOX = Border(left=_WIRE, right=_WIRE, top=_WIRE, bottom=_WIRE)  # frittstående felt
-B_SPINE = Border(left=_SPINE, bottom=_WIRE)  # vektlinjen (kriteriekolonnen)
+B_SPINE = Border(left=_SPINE, bottom=_WIRE)  # vektlinjen (kriterier)
+B_SPINE_GROUP = Border(left=_SPINE, top=_WIRE_STRONG, bottom=_WIRE)
+B_SPINE_SUB = Border(left=_SPINE_SOFT, bottom=_WIRE)
+B_GROUP = Border(top=_WIRE_STRONG, bottom=_WIRE)
 B_BLOCK = Border(left=_WIRE_STRONG, bottom=_WIRE)  # start på leverandørblokk
+B_BLOCK_GROUP = Border(left=_WIRE_STRONG, top=_WIRE_STRONG, bottom=_WIRE)
 B_SEP = Border(left=_WIRE, bottom=_WIRE)  # tekst etter tall
 B_HEAD = Border(bottom=_WIRE_STRONG)
 B_HEAD_BLOCK = Border(left=_WIRE_STRONG, bottom=_WIRE_STRONG)
@@ -116,6 +146,7 @@ FMT_TOTAL = "0.00"
 FMT_PCT = "0.0"
 FMT_NOK = "#,##0"
 FMT_DATE = "dd.mm.yyyy"
+FMT_DELTA = "+0.0;-0.0;0.0"
 
 
 def _fill(color: str) -> PatternFill:
@@ -146,22 +177,20 @@ class Layout:
     """Plassering av rader og kolonner. Brukes av byggeren og av testene."""
 
     leverandorer: int = 5
-    kriterier: int = 8
-    rader: int = 40
+    kriterier: int = 6
+    underkriterier: int = 5  # maks per kriterium
 
     MAX_LEVERANDORER: ClassVar[int] = 20
     MAX_KRITERIER: ClassVar[int] = 30
-    MAX_RADER: ClassVar[int] = 300
+    MAX_UNDERKRITERIER: ClassVar[int] = 15
 
     # Felles: rad 1 tittel, rad 2 kontekst (anskaffelse · referanse · evaluator), rad 3 hjelpetekst
     # Oppsett
     INFO_FIRST: ClassVar[int] = 4  # Anskaffelse, Referanse, Evaluator, Dato
     LEV_HEADER: ClassVar[int] = 10
     SKALA_COL: ClassVar[int] = 6  # F: poengskala ved siden av leverandørene
-    # Kriterier (F/G er skjulte hjelpekolonner for kvalitetslisten)
+    # Kriterier
     KRIT_HEADER: ClassVar[int] = 5
-    KRIT_RANK_COL: ClassVar[int] = 6
-    KRIT_KVAL_COL: ClassVar[int] = 7
     # Evaluering
     EVAL_STATUS: ClassVar[int] = 3
     EVAL_HEADER: ClassVar[int] = 5
@@ -170,23 +199,30 @@ class Layout:
     HJ_TOTAL: ClassVar[int] = 1
     HJ_POENG: ClassVar[int] = 2
     HJ_BEGR: ClassVar[int] = 3
-    HJ_UKJENT: ClassVar[int] = 4
-    HJ_TEKST: ClassVar[int] = 5
-    HJ_UTEN_NAVN: ClassVar[int] = 6
-    # Vurdering
-    VURD_HEADER: ClassVar[int] = 5
-    # Resultat: konklusjon øverst, så tabellen
-    RES_SUMMARY_FIRST: ClassVar[int] = (
-        5  # Høyest rangert, Margin, Status, Kontroller, Fremdrift
+    HJ_VURD_TOTAL: ClassVar[int] = 4
+    HJ_VURD: ClassVar[int] = 5
+    HJ_TEKST: ClassVar[int] = 6
+    HJ_UTEN_NAVN: ClassVar[int] = 7
+    HJ_UBRUKT: ClassVar[int] = 8
+    HJ_FREMDRIFT: ClassVar[int] = 9  # fremdriftstekst (vises i Evaluering og Resultat)
+    # Resultat: konklusjon øverst, så tabellen, så sensitivitet
+    RES_SUMMARY_FIRST: ClassVar[int] = 5
+    RES_SUMMARY_KEYS: ClassVar[tuple[str, ...]] = (
+        "leder",
+        "margin",
+        "robusthet",
+        "status",
+        "kontroll",
+        "fremdrift",
     )
-    RES_HEADER: ClassVar[int] = 11
+    RES_HEADER: ClassVar[int] = 12
     RES_FIRST_LEV_COL: ClassVar[int] = 4  # D
 
     def __post_init__(self) -> None:
         for name, value, maximum in (
             ("leverandorer", self.leverandorer, self.MAX_LEVERANDORER),
             ("kriterier", self.kriterier, self.MAX_KRITERIER),
-            ("rader", self.rader, self.MAX_RADER),
+            ("underkriterier", self.underkriterier, self.MAX_UNDERKRITERIER),
         ):
             if not 1 <= value <= maximum:
                 raise ValueError(f"{name} må være mellom 1 og {maximum} (fikk {value})")
@@ -220,16 +256,19 @@ class Layout:
     def eval_sub_header(self) -> int:
         return self.EVAL_HEADER + 1
 
-    def eval_row(self, r: int) -> int:
-        return self.EVAL_HEADER + 2 + r
-
     @property
     def eval_first(self) -> int:
-        return self.eval_row(0)
+        return self.EVAL_HEADER + 2
+
+    def eval_group_row(self, j: int) -> int:
+        return self.eval_first + j * (self.underkriterier + 1)
+
+    def eval_sub_row(self, j: int, k: int) -> int:
+        return self.eval_group_row(j) + 1 + k
 
     @property
     def eval_last(self) -> int:
-        return self.eval_row(self.rader - 1)
+        return self.eval_sub_row(self.kriterier - 1, self.underkriterier - 1)
 
     def eval_score_col(self, i: int) -> int:
         return self.EVAL_FIRST_SCORE_COL + 2 * i
@@ -238,29 +277,34 @@ class Layout:
         return self.eval_score_col(i) + 1
 
     @property
-    def eval_helper_col(self) -> int:
+    def eval_samlet_col(self) -> int:
         return self.eval_note_col(self.leverandorer - 1) + 1
 
-    # ── Vurdering ──
-    def vurd_row(self, j: int) -> int:
-        return self.VURD_HEADER + 1 + j
-
-    def vurd_score_col(self, i: int) -> int:
-        return 2 + 2 * i
-
-    def vurd_lev_col(self, i: int) -> int:
-        return self.vurd_score_col(i) + 1
+    @property
+    def eval_flag_col(self) -> int:
+        return self.eval_samlet_col + 1
 
     @property
-    def vurd_samlet_col(self) -> int:
-        return self.vurd_score_col(self.leverandorer)
+    def eval_weight_col(self) -> int:
+        return self.eval_samlet_col + 2
+
+    @property
+    def eval_helper_col(self) -> int:
+        return self.eval_samlet_col + 3
 
     # ── Resultat ──
+    def res_summary_row(self, key: str) -> int:
+        return self.RES_SUMMARY_FIRST + self.RES_SUMMARY_KEYS.index(key)
+
     def res_row(self, j: int) -> int:
         return self.RES_HEADER + 1 + j
 
     def res_lev_col(self, i: int) -> int:
         return self.RES_FIRST_LEV_COL + i
+
+    @property
+    def res_hidden_col(self) -> int:
+        return self.res_lev_col(self.leverandorer)
 
     @property
     def res_last(self) -> int:
@@ -274,17 +318,39 @@ class Layout:
     def res_rank_row(self) -> int:
         return self.res_last + 2
 
+    @property
+    def sens_title_row(self) -> int:
+        return self.res_rank_row + 3
+
+    @property
+    def sens_poeng_header(self) -> int:
+        return self.sens_title_row + 3
+
+    def sens_poeng_row(self, j: int) -> int:
+        return self.sens_poeng_header + 1 + j
+
+    @property
+    def sens_vekt_header(self) -> int:
+        return self.sens_poeng_row(self.kriterier - 1) + 3
+
+    def sens_vekt_row(self, j: int) -> int:
+        return self.sens_vekt_header + 1 + j
+
 
 # ── Små hjelpere ──
 
 
+def _col(c: int) -> str:
+    return get_column_letter(c)
+
+
 def _rng(sheet: str, col: int, first: int, last: int) -> str:
-    c = get_column_letter(col)
+    c = _col(col)
     return f"'{sheet}'!${c}${first}:${c}${last}"
 
 
 def _ref(sheet: str, col: int, row: int) -> str:
-    return f"'{sheet}'!${get_column_letter(col)}${row}"
+    return f"'{sheet}'!${_col(col)}${row}"
 
 
 def _info_ref(layout: Layout, k: int) -> str:
@@ -396,6 +462,10 @@ def _title(
         cell.font = _font(italic=True, color=INK_MUTED, size=10)
 
 
+def _hint(ws: Worksheet, row: int, text: str) -> None:
+    ws.cell(row, 1, text).font = _font(italic=True, color=INK_MUTED, size=10)
+
+
 def _sheet_defaults(ws: Worksheet, tab: str | None = WIRE_STRONG) -> None:
     """Uten rutenett: skillelinjene og vektlinjen skal bære strukturen."""
     ws.sheet_view.showGridLines = False
@@ -403,15 +473,12 @@ def _sheet_defaults(ws: Worksheet, tab: str | None = WIRE_STRONG) -> None:
         ws.sheet_properties.tabColor = tab
 
 
-def _protect(ws: Worksheet, *, rows: bool = False) -> None:
+def _protect(ws: Worksheet) -> None:
     """Beskytt formler uten passord. Kolonnebredde og radhøyde kan fortsatt endres."""
     ws.protection.sheet = True
     ws.protection.formatColumns = False
     ws.protection.formatRows = False
     ws.protection.formatCells = False
-    if rows:
-        ws.protection.insertRows = False
-        ws.protection.deleteRows = False
 
 
 def _print_setup(
@@ -495,9 +562,12 @@ def _warn_rule(ws: Worksheet, rng: str, expr: str) -> None:
     )
 
 
-def _font_rule(ws: Worksheet, rng: str, expr: str, color: str) -> None:
+def _font_rule(
+    ws: Worksheet, rng: str, expr: str, color: str, bold: bool | None = None
+) -> None:
     ws.conditional_formatting.add(
-        rng, FormulaRule(formula=[expr], font=Font(color=color), stopIfTrue=True)
+        rng,
+        FormulaRule(formula=[expr], font=Font(color=color, bold=bold), stopIfTrue=True),
     )
 
 
@@ -542,22 +612,22 @@ def _validation(
         dv.add(part)
 
 
-def _decimal_validation(
+def _number_validation(
     ws: Worksheet,
     rng: str,
     low: float,
     high: float | None,
     message: str,
     *,
+    whole: bool = False,
     prompt: str | None = None,
 ) -> None:
+    kind = "whole" if whole else "decimal"
     if high is None:
-        dv = DataValidation(
-            type="decimal", operator="greaterThanOrEqual", formula1=str(low)
-        )
+        dv = DataValidation(type=kind, operator="greaterThanOrEqual", formula1=str(low))
     else:
         dv = DataValidation(
-            type="decimal", operator="between", formula1=str(low), formula2=str(high)
+            type=kind, operator="between", formula1=str(low), formula2=str(high)
         )
     _validation(ws, rng, dv, message, prompt=prompt)
 
@@ -568,8 +638,6 @@ def _decimal_validation(
 def _define_names(wb: Workbook, layout: Layout) -> None:
     lev = (layout.lev_row(0), layout.lev_last)
     krit = (layout.krit_row(0), layout.krit_last)
-    rank = _rng(ARK_KRITERIER, layout.KRIT_RANK_COL, *krit)
-    kval_first = _ref(ARK_KRITERIER, layout.KRIT_KVAL_COL, krit[0])
     names = {
         "LevNavn": _rng(ARK_OPPSETT, 1, *lev),
         "LevGyldigPris": _rng(ARK_OPPSETT, 4, *lev),
@@ -577,8 +645,6 @@ def _define_names(wb: Workbook, layout: Layout) -> None:
         "KritNavn": _rng(ARK_KRITERIER, 1, *krit),
         "KritType": _rng(ARK_KRITERIER, 2, *krit),
         "KritVekt": _rng(ARK_KRITERIER, 3, *krit),
-        # Kvalitetskriterier uten tomme plasser: nedtrekkslisten i Evaluering
-        "KvalListe": f"OFFSET({kval_first},0,0,MAX(1,COUNT({rank})),1)",
     }
     for name, ref in names.items():
         wb.defined_names[name] = DefinedName(name, attr_text=ref)
@@ -655,7 +721,7 @@ def _build_oppsett(wb: Workbook, layout: Layout) -> None:
         fill=FELT_ACTIVE,
     )
 
-    _decimal_validation(
+    _number_validation(
         ws, f"B{first}:B{last}", 0, None, "Pris må være et tall større enn eller lik 0."
     )
     _warn_rule(ws, f"A{first}:A{last}", f'AND(A{first}="",B{first}<>"")')
@@ -682,8 +748,8 @@ def _build_oppsett(wb: Workbook, layout: Layout) -> None:
     ws.column_dimensions["C"].width = 12
     ws.column_dimensions["D"].hidden = True
     ws.column_dimensions["E"].width = 4
-    ws.column_dimensions[get_column_letter(sc)].width = 8
-    ws.column_dimensions[get_column_letter(sc + 1)].width = 56
+    ws.column_dimensions[_col(sc)].width = 8
+    ws.column_dimensions[_col(sc + 1)].width = 56
     ws.freeze_panes = ws.cell(layout.LEV_HEADER + 1, 1)
     _sheet_defaults(ws)
     _print_setup(ws)
@@ -697,68 +763,64 @@ def _build_kriterier(
     wb: Workbook, layout: Layout, eval_sheet: str = ARK_EVALUERING
 ) -> None:
     ws = wb.create_sheet(ARK_KRITERIER)
+    m = layout.underkriterier
     _title(
         ws,
         "Tildelingskriterier",
         layout,
-        "Kriterievektene skal summere til 100. Underkriteriene legges inn i arket Evaluering.",
+        f"Kriterievektene skal summere til 100. Velg antall underkriterier (0–{m}); "
+        "0 betyr at kriteriet vurderes samlet.",
     )
 
-    headers = ("Kriterium", "Type", "Vekt (%)", "Sum undervekt", "Kontroll")
+    headers = (
+        "Kriterium",
+        "Type",
+        "Vekt (%)",
+        "Underkriterier",
+        "Sum undervekt",
+        "Kontroll",
+    )
     for c, label in enumerate(headers, start=1):
         _style_header(
             ws.cell(layout.KRIT_HEADER, c, label),
-            align="right" if c in (3, 4) else "left",
-            border=Border(left=_WIRE, bottom=_WIRE_STRONG) if c == 5 else B_HEAD,
+            align="right" if c in (3, 4, 5) else "left",
+            border=Border(left=_WIRE, bottom=_WIRE_STRONG) if c == 6 else B_HEAD,
         )
-    ws.cell(layout.KRIT_HEADER, 5).alignment = Alignment(vertical="bottom", indent=1)
+    ws.cell(layout.KRIT_HEADER, 6).alignment = Alignment(vertical="bottom", indent=1)
 
-    ea = _rng(eval_sheet, 1, layout.eval_first, layout.eval_last)
-    ec = _rng(eval_sheet, 3, layout.eval_first, layout.eval_last)
     first, last = layout.krit_row(0), layout.krit_last
-    rc, kc = layout.KRIT_RANK_COL, layout.KRIT_KVAL_COL
-    rL, kL = get_column_letter(rc), get_column_letter(kc)
 
     for j in range(layout.kriterier):
         r = layout.krit_row(j)
         _style_input(ws.cell(r, 1), border=B_SPINE, bold=True)
         _style_input(ws.cell(r, 2))
         _style_input(ws.cell(r, 3), data=True, number_format="0.0")
-        name, typ, vekt, subsum = f"A{r}", f"B{r}", f"C{r}", f"D{r}"
+        _style_input(ws.cell(r, 4), data=True, number_format="0")
+        name, typ, vekt, ant, subsum = f"A{r}", f"B{r}", f"C{r}", f"D{r}", f"E{r}"
+        # Sum av oppgitte undervekter, hentet fra kriterieraden i Evaluering
+        wsum = _ref(eval_sheet, layout.eval_weight_col, layout.eval_group_row(j))
         _style_calc(
             ws.cell(
                 r,
-                4,
-                f'=IF(OR({name}="",{typ}="{TYPE_PRIS}"),"",SUMPRODUCT(--({ea}={name}),{ec}))',
+                5,
+                f'=IF(OR({name}="",{typ}="{TYPE_PRIS}",N({ant})<1),"",{wsum})',
             ),
             data=True,
             number_format="0.0",
         )
         kontroll = (
-            f'=IF({name}="",IF(N({vekt})>0,"Mangler navn",""),'
+            f'=IF({name}="",IF(OR(N({vekt})>0,N({ant})>0),"Mangler navn",""),'
             f'IF(SUMPRODUCT(--(KritNavn={name}))>1,"Navnet er brukt flere ganger",'
             f'IF({typ}="","Velg type",'
             f'IF(N({vekt})<=0,"Mangler vekt",'
-            f'IF({typ}="{TYPE_PRIS}",'
-            f'IF(SUMPRODUCT(--({ea}={name}))>0,"Pris skal ikke ha rader i Evaluering","OK – prispoeng fra Oppsett"),'
-            f'IF(SUMPRODUCT(--({ea}={name}))=0,"Mangler rader i Evaluering",'
-            f'IF(ROUND({subsum},6)=100,"OK",'
-            f'"Undervekter summerer til "&ROUND({subsum},2)&" (skal være 100)")))))))'
+            f'IF({typ}="{TYPE_PRIS}","OK – prispoeng fra Oppsett",'
+            f'IF(N({ant})<1,"OK – vurderes samlet",'
+            f'IF(N({subsum})=0,"OK – lik vekt på underkriteriene",'
+            f'IF(OR(N({ant})=1,ROUND({subsum},6)=100),"OK",'
+            f'"Undervekter summerer til "&ROUND({subsum},2)&" (skal være 100)"))))))))'
         )
-        _style_calc(ws.cell(r, 5, kontroll), color=INK_MUTED, border=B_SEP)
-        ws.cell(r, 5).alignment = Alignment(vertical="top", indent=1)
-        # Skjulte hjelpekolonner: løpenummer for kvalitetskriterier, og kompakt liste
-        ws.cell(
-            r,
-            rc,
-            f'=IF(AND({name}<>"",{typ}<>"{TYPE_PRIS}"),MAX({rL}${layout.KRIT_HEADER}:{rL}{r - 1})+1,"")',
-        )
-        ws.cell(
-            r,
-            kc,
-            f"=IFERROR(INDEX($A${first}:$A${last},MATCH(ROW()-ROW(${kL}${layout.KRIT_HEADER}),"
-            f'${rL}${first}:${rL}${last},0)),"")',
-        )
+        _style_calc(ws.cell(r, 6, kontroll), color=INK_MUTED, border=B_SEP)
+        ws.cell(r, 6).alignment = Alignment(vertical="top", indent=1)
 
     s = layout.krit_sum_row
     _label(ws, s, 1, "Sum")
@@ -774,7 +836,7 @@ def _build_kriterier(
     _style_calc(
         ws.cell(
             s,
-            5,
+            6,
             f'=IF(COUNTA(A{first}:A{last})=0,"{LEGG_INN_KRITERIER}",'
             f'IF(ROUND(C{s},6)=100,"OK","Kriterievektene summerer til "&ROUND(C{s},2)&" (skal være 100)"))',
         ),
@@ -782,8 +844,8 @@ def _build_kriterier(
         border=B_TOTAL,
         fill=FELT_ACTIVE,
     )
-    ws.cell(s, 5).alignment = Alignment(indent=1)
-    for c in (2, 4):
+    ws.cell(s, 6).alignment = Alignment(indent=1)
+    for c in (2, 4, 5):
         _style_calc(ws.cell(s, c), border=B_TOTAL, fill=FELT_ACTIVE)
 
     _validation(
@@ -793,21 +855,26 @@ def _build_kriterier(
         f"Velg {TYPE_KVALITET} eller {TYPE_PRIS}.",
         title="Ugyldig type",
     )
-    _decimal_validation(
-        ws, f"C{first}:C{last}", 0, 100, "Vekt må være mellom 0 og 100."
+    _number_validation(ws, f"C{first}:C{last}", 0, 100, "Vekt må være mellom 0 og 100.")
+    _number_validation(
+        ws,
+        f"D{first}:D{last}",
+        0,
+        m,
+        f"Antall underkriterier må være et heltall mellom 0 og {m}.",
+        whole=True,
+        prompt=f"0 = kriteriet vurderes samlet. 1–{m} = antall underkriterier.",
     )
 
     _warn_rule(
         ws,
-        f"E{first}:E{s}",
-        f'AND(E{first}<>"",LEFT(E{first},2)<>"OK",E{first}<>"{LEGG_INN_KRITERIER}")',
+        f"F{first}:F{s}",
+        f'AND(F{first}<>"",LEFT(F{first},2)<>"OK",F{first}<>"{LEGG_INN_KRITERIER}")',
     )
     _weight_bars(ws, f"C{first}:C{last}")
 
-    for letter, width in zip("ABCDE", (36, 12, 14, 16, 44)):
+    for letter, width in zip("ABCDEF", (36, 12, 14, 15, 15, 40)):
         ws.column_dimensions[letter].width = width
-    ws.column_dimensions[rL].hidden = True
-    ws.column_dimensions[kL].hidden = True
     ws.freeze_panes = ws.cell(layout.KRIT_HEADER + 1, 1)
     _sheet_defaults(ws)
     _print_setup(ws, title_rows=f"1:{layout.KRIT_HEADER}")
@@ -824,21 +891,21 @@ def build_evaluering_sheet(
     ws = wb.create_sheet(sheet_name)
     _title(ws, f"{sheet_name} – poeng og begrunnelse", layout)
 
-    n = layout.leverandorer
+    n, m = layout.leverandorer, layout.underkriterier
     first, last = layout.eval_first, layout.eval_last
     h, sh = layout.EVAL_HEADER, layout.eval_sub_header
-    a_rng = f"$A${first}:$A${last}"
-    c_rng = f"$C${first}:$C${last}"
-    hc = layout.eval_helper_col
-    hL = get_column_letter(hc)
+    samlet = layout.eval_samlet_col
+    fc, wc, hc = layout.eval_flag_col, layout.eval_weight_col, layout.eval_helper_col
+    FL, WL, HL = _col(fc), _col(wc), _col(hc)
+    SA = _col(samlet)
+    score_cols = [_col(layout.eval_score_col(i)) for i in range(n)]
+    note_cols = [_col(layout.eval_note_col(i)) for i in range(n)]
+    tot_vekt = 'SUMPRODUCT(--(KritNavn<>""),KritVekt)'
 
-    for c, label in enumerate(
-        ("Kriterium", "Underkriterium", "Vekt (%)", "Andel (%)"), start=1
-    ):
+    for c, label in enumerate(("Nr", "Kriterium", "Vekt (%)", "Andel (%)"), start=1):
         _style_header(ws.cell(sh, c, label), align="left" if c <= 2 else "right")
 
     # Leverandørblokker: navn over Poeng + Begrunnelse, skilt med sterkere linje.
-    # Navnet flyter inn i tom nabocelle (ingen sammenslåing).
     for i in range(n):
         sc, nc = layout.eval_score_col(i), layout.eval_note_col(i)
         name_cell = ws.cell(h, sc, _lev_header_formula(layout, i))
@@ -846,96 +913,214 @@ def build_evaluering_sheet(
         _ghost_unnamed(ws, name_cell.coordinate, i)
         _style_header(ws.cell(sh, sc, "Poeng"), align="center", border=B_HEAD_BLOCK)
         _style_header(ws.cell(sh, nc, "Begrunnelse"))
-        ws.column_dimensions[get_column_letter(sc)].width = 8
-        ws.column_dimensions[get_column_letter(nc)].width = 55
+        ws.column_dimensions[_col(sc)].width = 8
+        ws.column_dimensions[_col(nc)].width = 50
+    _style_header(ws.cell(sh, samlet, "Samlet vurdering"), border=B_HEAD_BLOCK)
+    ws.column_dimensions[SA].width = 50
 
-    score_cols = [get_column_letter(layout.eval_score_col(i)) for i in range(n)]
-    note_cols = [get_column_letter(layout.eval_note_col(i)) for i in range(n)]
+    group_rows: list[int] = []
+    sub_ranges: list[str] = []
+    for j in range(layout.kriterier):
+        kr = layout.krit_row(j)
+        NAME, TYPE = _ref(ARK_KRITERIER, 1, kr), _ref(ARK_KRITERIER, 2, kr)
+        KVEKT, ANT = _ref(ARK_KRITERIER, 3, kr), _ref(ARK_KRITERIER, 4, kr)
+        g = layout.eval_group_row(j)
+        s1, sm = layout.eval_sub_row(j, 0), layout.eval_sub_row(j, m - 1)
+        group_rows.append(g)
+        sub_ranges.append(f"{s1}:{sm}")
 
-    for r in range(layout.rader):
-        row = layout.eval_row(r)
-        _style_input(ws.cell(row, 1), wrap=True, border=B_SPINE, bold=True)
-        _style_input(ws.cell(row, 2), wrap=True)
-        _style_input(ws.cell(row, 3), data=True, number_format="0.0")
-        andel = (
-            f'=IF(OR(A{row}="",N(C{row})=0),"",'
-            f'IF(SUMPRODUCT(--(KritNavn=A{row}))=0,"",'
-            f"IFERROR(SUMPRODUCT(--(KritNavn=A{row}),KritVekt)*C{row}"
-            f"/SUMPRODUCT(--({a_rng}=A{row}),{c_rng})"
-            f'/SUMPRODUCT(--(KritNavn<>""),KritVekt)*100,"")))'
+        def sub(col: str, s1: int = s1, sm: int = sm) -> str:
+            return f"${col}${s1}:${col}${sm}"
+
+        # ── Kriterierad ──
+        _style_calc(
+            ws.cell(g, 1, f'=IF({NAME}="","",{j + 1})'),
+            data=True,
+            bold=True,
+            border=B_SPINE_GROUP,
+            fill=VEKT_BG,
+            align="left",
         )
-        _style_calc(ws.cell(row, 4, andel), data=True, number_format=FMT_PCT)
+        _style_calc(
+            ws.cell(g, 2, f'=IF({NAME}="","",{NAME})'),
+            bold=True,
+            border=B_GROUP,
+            fill=VEKT_BG,
+            wrap=True,
+        )
+        _style_calc(
+            ws.cell(g, 3, f'=IF({NAME}="","",N({KVEKT}))'),
+            data=True,
+            number_format="0.0",
+            border=B_GROUP,
+            fill=VEKT_BG,
+        )
+        _style_calc(
+            ws.cell(
+                g,
+                4,
+                f'=IF(OR({NAME}="",{tot_vekt}=0),"",N({KVEKT})/{tot_vekt}*100)',
+            ),
+            data=True,
+            number_format=FMT_PCT,
+            bold=True,
+            border=B_GROUP,
+            fill=VEKT_BG,
+        )
         for i in range(n):
-            _style_input(
-                ws.cell(row, layout.eval_score_col(i)),
+            lev = _lev_name_ref(layout, i)
+            pris = _ref(ARK_OPPSETT, 3, layout.lev_row(i))
+            s = score_cols[i]
+            score = (
+                f'=IF(OR({NAME}="",{lev}=""),"",IF({TYPE}="{TYPE_PRIS}",{pris},'
+                f'IF(COUNTIFS({sub(FL)},{FLAG_SUB_AKTIV},{sub(s)},"<>")=0,"",'
+                f'IFERROR(SUMPRODUCT({sub(WL)},{sub(s)})/SUM({sub(WL)}),""))))'
+            )
+            _style_calc(
+                ws.cell(g, layout.eval_score_col(i), score),
                 data=True,
-                border=B_BLOCK,
+                number_format=FMT_SCORE,
+                bold=True,
+                border=B_BLOCK_GROUP,
+                fill=VEKT_BG,
                 align="center",
             )
-            _style_input(ws.cell(row, layout.eval_note_col(i)), wrap=True)
-        # Skjult flagg: kriteriet finnes ikke i Kriterier
-        ws.cell(row, hc, f'=IF(A{row}="",0,IF(SUMPRODUCT(--(KritNavn=A{row}))=0,1,0))')
-        # Ingen fast radhøyde: raden vokser med begrunnelsen.
-
-    # Skjulte hjelpetall (brukes av Fremdrift, Status og Kontroller)
-    def per_lev(template: str) -> str:
-        return "+".join(
-            template.format(
-                name=_lev_name_ref(layout, i), s=score_cols[i], n=note_cols[i]
-            )
-            for i in range(n)
+            # Begrunnelse for hele kriteriet (overordnet vurdering per leverandør)
+            _style_input(ws.cell(g, layout.eval_note_col(i)), wrap=True, border=B_GROUP)
+        _style_input(ws.cell(g, samlet), wrap=True, border=B_BLOCK_GROUP)
+        ws.cell(
+            g,
+            fc,
+            f'=IF({NAME}="",{FLAG_KRIT_UBRUKT},IF(OR({TYPE}="{TYPE_PRIS}",N({ANT})<1),'
+            f"{FLAG_KRIT_ENKEL},{FLAG_KRIT_VURDERES}))",
         )
+        # Sum av oppgitte undervekter i aktive rader (0 = lik vekt)
+        ws.cell(g, wc, f"=SUMPRODUCT(--({sub(FL)}={FLAG_SUB_AKTIV}),{sub('C')})")
+
+        # ── Underkriterierader ──
+        for k in range(m):
+            r = layout.eval_sub_row(j, k)
+            ws.cell(
+                r,
+                fc,
+                f'=IF(OR({NAME}="",{TYPE}="{TYPE_PRIS}"),{FLAG_SUB_INAKTIV},'
+                f"IF({k + 1}<=MAX(1,MIN(N({ANT}),{m})),{FLAG_SUB_AKTIV},{FLAG_SUB_INAKTIV}))",
+            )
+            ws.cell(
+                r,
+                wc,
+                f"=IF(${FL}{r}<>{FLAG_SUB_AKTIV},0,IF(${WL}${g}=0,1,N(C{r})))",
+            )
+            _style_calc(
+                ws.cell(
+                    r,
+                    1,
+                    f'=IF(${FL}{r}<>{FLAG_SUB_AKTIV},"",IF(N({ANT})<1,"–","{j + 1}.{k + 1}"))',
+                ),
+                data=True,
+                color=INK_MUTED,
+                border=B_SPINE_SUB,
+                align="left",
+            )
+            _style_input(ws.cell(r, 2), wrap=True)
+            _style_input(ws.cell(r, 3), data=True, number_format="0.0")
+            _style_calc(
+                ws.cell(
+                    r,
+                    4,
+                    f'=IF(OR(${FL}{r}<>{FLAG_SUB_AKTIV},$D${g}="",SUM({sub(WL)})=0),"",'
+                    f"$D${g}*${WL}{r}/SUM({sub(WL)}))",
+                ),
+                data=True,
+                number_format=FMT_PCT,
+            )
+            for i in range(n):
+                _style_input(
+                    ws.cell(r, layout.eval_score_col(i)),
+                    data=True,
+                    border=B_BLOCK,
+                    align="center",
+                )
+                _style_input(ws.cell(r, layout.eval_note_col(i)), wrap=True)
+            _style_calc(ws.cell(r, samlet), border=B_BLOCK, fill=CANVAS)
+
+    for col in (FL, WL, HL):
+        ws.column_dimensions[col].hidden = True
+
+    # ── Skjulte hjelpetall (Fremdrift, Status, Kontroller) ──
+    fl_rng = f"${FL}${first}:${FL}${last}"
 
     def col_rng(c: str) -> str:
         return f"${c}${first}:${c}${last}"
 
+    def per_lev(fn) -> str:
+        return "+".join(
+            fn(_lev_name_ref(layout, i), col_rng(score_cols[i]), col_rng(note_cols[i]))
+            for i in range(n)
+        )
+
+    named = 'COUNTIF(LevNavn,"<>")'
+    lens = "+".join(
+        [f"LEN({col_rng(c)})" for c in ("B", "C", *score_cols, *note_cols, SA)]
+    )
     helpers = {
-        layout.HJ_TOTAL: f'=COUNTIF({a_rng},"<>")*COUNTIF(LevNavn,"<>")',
+        layout.HJ_TOTAL: f"=COUNTIF({fl_rng},{FLAG_SUB_AKTIV})*{named}",
         layout.HJ_POENG: "="
         + per_lev(
-            f'({{name}}<>"")*COUNTIFS({a_rng},"<>",${{s}}${first}:${{s}}${last},"<>")'
+            lambda nm, s, _n: f'({nm}<>"")*COUNTIFS({fl_rng},{FLAG_SUB_AKTIV},{s},"<>")'
         ),
         layout.HJ_BEGR: "="
         + per_lev(
-            f'({{name}}<>"")*COUNTIFS({a_rng},"<>",${{n}}${first}:${{n}}${last},"?*")'
+            lambda nm, _s, nt: (
+                f'({nm}<>"")*COUNTIFS({fl_rng},{FLAG_SUB_AKTIV},{nt},"?*")'
+            )
         ),
-        layout.HJ_UKJENT: f"=SUM({hL}{first}:{hL}{last})",
-        layout.HJ_TEKST: f"=COUNTA({','.join(col_rng(c) for c in score_cols)})"
-        f"-COUNT({','.join(col_rng(c) for c in score_cols)})",
+        layout.HJ_VURD_TOTAL: f"=COUNTIF({fl_rng},{FLAG_KRIT_VURDERES})*{named}",
+        layout.HJ_VURD: "="
+        + per_lev(
+            lambda nm, _s, nt: (
+                f'({nm}<>"")*COUNTIFS({fl_rng},{FLAG_KRIT_VURDERES},{nt},"?*")'
+            )
+        ),
+        layout.HJ_TEKST: "="
+        + per_lev(
+            lambda _nm, s, _n: (
+                f"SUMPRODUCT(--({fl_rng}={FLAG_SUB_AKTIV}),--ISTEXT({s}))"
+            )
+        ),
         layout.HJ_UTEN_NAVN: "="
-        + per_lev(f'({{name}}="")*COUNTA(${{s}}${first}:${{s}}${last})'),
+        + per_lev(
+            lambda nm, s, _n: f'({nm}="")*COUNTIFS({fl_rng},{FLAG_SUB_AKTIV},{s},"<>")'
+        ),
+        layout.HJ_UBRUKT: f"=SUMPRODUCT((({fl_rng}={FLAG_SUB_INAKTIV})"
+        f"+({fl_rng}={FLAG_KRIT_UBRUKT}))*(({lens})>0))",
     }
     for row, formula in helpers.items():
         ws.cell(row, hc, formula)
-    ws.column_dimensions[hL].hidden = True
 
     def hj(row: int) -> str:
-        return f"${hL}${row}"
+        return f"${HL}${row}"
 
-    st = layout.EVAL_STATUS
-    _label(ws, st, 1, "Fremdrift", color=VEKT)
     ws.cell(
-        st,
-        2,
+        layout.HJ_FREMDRIFT,
+        hc,
         f'=IF({hj(layout.HJ_TOTAL)}=0,"{INGEN_RADER}",'
         f'{hj(layout.HJ_POENG)}&" av "&{hj(layout.HJ_TOTAL)}&" poeng · "'
-        f'&{hj(layout.HJ_BEGR)}&" av "&{hj(layout.HJ_TOTAL)}&" begrunnelser")',
-    ).font = _font(color=VEKT)
+        f'&{hj(layout.HJ_BEGR)}&" av "&{hj(layout.HJ_TOTAL)}&" begrunnelser"'
+        f'&IF({hj(layout.HJ_VURD_TOTAL)}=0,""," · "&{hj(layout.HJ_VURD)}&" av "'
+        f'&{hj(layout.HJ_VURD_TOTAL)}&" kriterievurderinger"))',
+    )
+    # Tekst i A flyter over de tomme cellene til høyre (Nr-kolonnen er smal)
+    progress = ws.cell(
+        layout.EVAL_STATUS, 1, f'="Fremdrift: "&{hj(layout.HJ_FREMDRIFT)}'
+    )
+    progress.font = _font(bold=True, color=VEKT)
 
-    # Validering
-    _validation(
-        ws,
-        f"A{first}:A{last}",
-        DataValidation(type="list", formula1="KvalListe"),
-        "Velg et kvalitetskriterium fra arket Kriterier.",
-        title="Ukjent kriterium",
-    )
-    _decimal_validation(
-        ws, f"C{first}:C{last}", 0, 100, "Vekt må være mellom 0 og 100."
-    )
+    # ── Validering ──
+    _number_validation(ws, f"C{first}:C{last}", 0, 100, "Vekt må være mellom 0 og 100.")
     score_rng = " ".join(f"{c}{first}:{c}{last}" for c in score_cols)
     note_rng = " ".join(f"{c}{first}:{c}{last}" for c in note_cols)
-    _decimal_validation(
+    _number_validation(
         ws,
         score_rng,
         0,
@@ -944,28 +1129,33 @@ def build_evaluering_sheet(
         prompt="0–10 etter poengskalaen i Oppsett. Begrunn i kolonnen til høyre.",
     )
 
-    # Formatering. Rekkefølgen er prioritet: tidligere regel vinner ved konflikt.
-    _warn_rule(ws, f"A{first}:A{last}", f"${hL}{first}=1")  # ukjent kriterium
-    if layout.rader > 1:
-        nxt = first + 1
-        # Gjentatt kriterienavn dempes, så rader leses som gruppe → underkriterier
-        ws.conditional_formatting.add(
-            f"A{nxt}:A{last}",
-            FormulaRule(
-                formula=[f'AND($A{nxt}<>"",$A{nxt}=$A{first})'],
-                font=Font(color=INK_GHOST, bold=False),
-            ),
-        )
+    # ── Formatering. Rekkefølgen er prioritet: tidligere regel vinner. ──
+    table = f"A{first}:{SA}{last}"
+    unused = f"OR(${FL}{first}={FLAG_SUB_INAKTIV},${FL}{first}={FLAG_KRIT_UBRUKT})"
+    # Innhold i rader som ikke er i bruk regnes ikke med – marker det
+    _warn_rule(ws, table, f"AND({unused},LEN(A{first})>0)")
+    # Rader som ikke er i bruk dempes
+    ws.conditional_formatting.add(
+        table,
+        FormulaRule(
+            formula=[unused],
+            font=Font(color=INK_GHOST),
+            fill=_fill(CANVAS),
+            stopIfTrue=True,
+        ),
+    )
     s0, n0 = f"{score_cols[0]}{first}", f"{note_cols[0]}{first}"
+    active = f"${FL}{first}={FLAG_SUB_AKTIV}"
     # Poeng og begrunnelse hører sammen: marker den som mangler
-    _warn_rule(ws, score_rng, f"ISTEXT({s0})")
-    _warn_rule(ws, score_rng, f'AND($A{first}<>"",{s0}="",LEN(TRIM({n0}))>0)')
-    _warn_rule(ws, note_rng, f'AND($A{first}<>"",ISNUMBER({s0}),LEN(TRIM({n0}))=0)')
+    _warn_rule(ws, score_rng, f"AND({active},ISTEXT({s0}))")
+    _warn_rule(ws, score_rng, f'AND({active},{s0}="",LEN(TRIM({n0}))>0)')
+    _warn_rule(ws, note_rng, f"AND({active},ISNUMBER({s0}),LEN(TRIM({n0}))=0)")
     row_cells = ",".join(f"${c}{first}" for c in score_cols)
     _score_rules(ws, score_rng, s0, row_cells)
-    _weight_bars(ws, f"D{first}:D{last}")
+    _weight_bars(ws, " ".join(f"D{g}" for g in group_rows))
+    _weight_bars(ws, " ".join(f"D{rr.replace(':', ':D')}" for rr in sub_ranges))
 
-    for letter, width in zip("ABCD", (24, 26, 9, 10)):
+    for letter, width in zip("ABCD", (6, 34, 9, 10)):
         ws.column_dimensions[letter].width = width
     ws.freeze_panes = ws.cell(first, layout.EVAL_FIRST_SCORE_COL)
     ws.sheet_view.zoomScale = 90
@@ -975,78 +1165,11 @@ def build_evaluering_sheet(
         ws,
         title_rows=f"1:{sh}",
         title_cols="A:D",
-        col_breaks=tuple(layout.eval_note_col(i) for i in range(n - 1)),
+        col_breaks=tuple(layout.eval_note_col(i) for i in range(n)),
         scale=90,
     )
-    _protect(ws, rows=True)
-    return ws
-
-
-# ── Ark: Vurdering ──
-
-
-def _build_vurdering(wb: Workbook, layout: Layout) -> None:
-    ws = wb.create_sheet(ARK_VURDERING)
-    _title(
-        ws,
-        "Vurdering per kriterium",
-        layout,
-        "Overordnet vurdering per leverandør, og samlet vurdering på tvers "
-        "(grunnlag for protokoll og meddelelsesbrev).",
-    )
-    n = layout.leverandorer
-    h = layout.VURD_HEADER
-    _style_header(ws.cell(h, 1, "Kriterium"))
-    for i in range(n):
-        sc, tc = layout.vurd_score_col(i), layout.vurd_lev_col(i)
-        name_cell = ws.cell(h, sc, _lev_header_formula(layout, i))
-        _style_header(name_cell, border=B_HEAD_BLOCK)
-        _ghost_unnamed(ws, name_cell.coordinate, i)
-        _style_header(ws.cell(h, tc))
-        ws.column_dimensions[get_column_letter(sc)].width = 6
-        ws.column_dimensions[get_column_letter(tc)].width = 50
-    samlet = layout.vurd_samlet_col
-    _style_header(ws.cell(h, samlet, "Samlet vurdering"), border=B_HEAD_BLOCK)
-    ws.column_dimensions[get_column_letter(samlet)].width = 60
-
-    first = layout.vurd_row(0)
-    for j in range(layout.kriterier):
-        r = layout.vurd_row(j)
-        ref = _ref(ARK_KRITERIER, 1, layout.krit_row(j))
-        _style_calc(ws.cell(r, 1, f'=IF({ref}="","",{ref})'), bold=True, wrap=True)
-        for i in range(n):
-            res = _ref(ARK_RESULTAT, layout.res_lev_col(i), layout.res_row(j))
-            # Kriteriescoren står ved teksten, så vurderingen skrives med tallet i sikte
-            _style_calc(
-                ws.cell(r, layout.vurd_score_col(i), f'=IF({res}="","",{res})'),
-                data=True,
-                number_format=FMT_SCORE,
-                border=B_BLOCK,
-            )
-            _style_input(ws.cell(r, layout.vurd_lev_col(i)), wrap=True)
-        _style_input(ws.cell(r, samlet), wrap=True, border=B_BLOCK)
-
-    last = layout.vurd_row(layout.kriterier - 1)
-    sc0 = get_column_letter(layout.vurd_score_col(0))
-    score_rng = " ".join(
-        f"{get_column_letter(layout.vurd_score_col(i))}{first}:"
-        f"{get_column_letter(layout.vurd_score_col(i))}{last}"
-        for i in range(n)
-    )
-    _score_rules(ws, score_rng, f"{sc0}{first}")
-
-    ws.column_dimensions["A"].width = 28
-    ws.freeze_panes = ws.cell(h + 1, 2)
-    _sheet_defaults(ws)
-    # To leverandører per side, kriteriekolonnen gjentatt
-    _print_setup(
-        ws,
-        title_rows=f"1:{h}",
-        title_cols="A:A",
-        col_breaks=tuple(layout.vurd_lev_col(i) for i in range(1, n, 2)),
-        scale=85,
-    )
     _protect(ws)
+    return ws
 
 
 # ── Ark: Resultat ──
@@ -1062,19 +1185,18 @@ def _build_resultat(
         layout,
         "Beregnes automatisk fra Oppsett, Kriterier og Evaluering.",
     )
+    n = layout.leverandorer
 
     h = layout.RES_HEADER
     for c, label in enumerate(("Kriterium", "Type", "Vekt (%)"), start=1):
         _style_header(ws.cell(h, c, label), align="right" if c == 3 else "left")
-    lev_cols = [layout.res_lev_col(i) for i in range(layout.leverandorer)]
+    lev_cols = [layout.res_lev_col(i) for i in range(n)]
     for i, c in enumerate(lev_cols):
         cell = ws.cell(h, c, _lev_header_formula(layout, i))
         _style_header(cell, align="right")
         _ghost_unnamed(ws, cell.coordinate, i)
-        ws.column_dimensions[get_column_letter(c)].width = 14
+        ws.column_dimensions[_col(c)].width = 14
 
-    ea = _rng(eval_sheet, 1, layout.eval_first, layout.eval_last)
-    ec = _rng(eval_sheet, 3, layout.eval_first, layout.eval_last)
     first, last = layout.res_row(0), layout.res_last
 
     for j in range(layout.kriterier):
@@ -1092,23 +1214,15 @@ def _build_resultat(
             number_format="0.0",
         )
         for i, c in enumerate(lev_cols):
-            es = _rng(
-                eval_sheet,
-                layout.eval_score_col(i),
-                layout.eval_first,
-                layout.eval_last,
+            src = _ref(eval_sheet, layout.eval_score_col(i), layout.eval_group_row(j))
+            _style_calc(
+                ws.cell(r, c, f'=IF(OR($A{r}="",{src}=""),"",{src})'),
+                data=True,
+                number_format=FMT_SCORE,
             )
-            name = _lev_name_ref(layout, i)
-            prispoeng = _ref(ARK_OPPSETT, 3, layout.lev_row(i))
-            formula = (
-                f'=IF(OR($A{r}="",{name}=""),"",'
-                f'IF($B{r}="{TYPE_PRIS}",{prispoeng},'
-                f'IFERROR(SUMPRODUCT(--({ea}=$A{r}),{ec},{es})/SUMPRODUCT(--({ea}=$A{r}),{ec}),"")))'
-            )
-            _style_calc(ws.cell(r, c, formula), data=True, number_format=FMT_SCORE)
 
     t, rk = layout.res_total_row, layout.res_rank_row
-    lc_first, lc_last = get_column_letter(lev_cols[0]), get_column_letter(lev_cols[-1])
+    lc_first, lc_last = _col(lev_cols[0]), _col(lev_cols[-1])
     totals = f"${lc_first}${t}:${lc_last}${t}"
     for c in range(1, 4):
         _style_calc(ws.cell(t, c), border=B_TOTAL, fill=FELT_ACTIVE)
@@ -1118,7 +1232,7 @@ def _build_resultat(
     ws.cell(rk, 1).value = "Rangering"
     ws.cell(rk, 1).font = _font(bold=True)
     for i, c in enumerate(lev_cols):
-        L = get_column_letter(c)
+        L = _col(c)
         name = _lev_name_ref(layout, i)
         _style_calc(
             ws.cell(
@@ -1140,24 +1254,30 @@ def _build_resultat(
             align="right",
         )
 
-    # Konklusjon øverst: det man kommer til arket for – ærlig om tilstanden
-    s = layout.RES_SUMMARY_FIRST
-    rows = {
-        "leder": s,
-        "margin": s + 1,
-        "status": s + 2,
-        "kontroll": s + 3,
-        "fremdrift": s + 4,
-    }
-    kontroll_cell, status_cell = f"$B${rows['kontroll']}", f"$B${rows['status']}"
-    krit_kontroll = _rng(ARK_KRITERIER, 5, layout.krit_row(0), layout.krit_last)
-    krit_sum = _ref(ARK_KRITERIER, 5, layout.krit_sum_row)
+    # Skjult: indeks for høyest rangerte og sum kriterievekter (brukes av sensitivitet)
+    xc = layout.res_hidden_col
+    XL = _col(xc)
+    ws.cell(t, xc, f'=IF(COUNT({totals})=0,"",MATCH(MAX({totals}),{totals},0))')
+    ws.cell(rk, xc, f"=SUM($C${first}:$C${last})")
+    ws.column_dimensions[XL].hidden = True
+    IDX, SW = f"${XL}${t}", f"${XL}${rk}"
+
+    # ── Konklusjon øverst: det man kommer til arket for – ærlig om tilstanden ──
+    row_of = layout.res_summary_row
+    kontroll_cell = f"$B${row_of('kontroll')}"
+    status_cell = f"$B${row_of('status')}"
+    margin_cell = f"$B${row_of('margin')}"
+    krit_kontroll = _rng(ARK_KRITERIER, 6, layout.krit_row(0), layout.krit_last)
+    krit_sum = _ref(ARK_KRITERIER, 6, layout.krit_sum_row)
 
     def hj(row: int) -> str:
         return _ref(eval_sheet, layout.eval_helper_col, row)
 
-    mangler_poeng = f"({hj(layout.HJ_TOTAL)}-{hj(layout.HJ_POENG)})"
-    mangler_begr = f"({hj(layout.HJ_TOTAL)}-{hj(layout.HJ_BEGR)})"
+    mangler = (
+        f"(({hj(layout.HJ_TOTAL)}-{hj(layout.HJ_POENG)})"
+        f"+({hj(layout.HJ_TOTAL)}-{hj(layout.HJ_BEGR)})"
+        f"+({hj(layout.HJ_VURD_TOTAL)}-{hj(layout.HJ_VURD)}))"
+    )
     pris_mangler = (
         f'IF(SUMPRODUCT(--(KritType="{TYPE_PRIS}"))=0,0,'
         f'SUMPRODUCT((LevNavn<>"")*(LevGyldigPris="")))'
@@ -1172,49 +1292,60 @@ def _build_resultat(
         f"INDEX(LevNavn,MATCH(MAX({totals}),{totals},0)))"
         f'&IF({status_cell}="{STATUS_KOMPLETT}","","{FORELOPIG}"))'
     )
+    robusthet = (
+        f'=IF({margin_cell}="","",IF({margin_cell}>={ROBUST[0]},"{ROBUST[1]}",'
+        f'IF({margin_cell}>={MODERAT[0]},"{MODERAT[1]}","{SAARBART}")))'
+    )
     status = (
         f'=IF(OR(COUNTA(KritNavn)=0,COUNTIF(LevNavn,"<>")=0),"{STATUS_IKKE_STARTET}",'
         f'IF({kontroll_cell}<>"OK","{STATUS_AVVIK}",'
-        f"IF(OR({mangler_poeng}>0,{mangler_begr}>0),"
-        f'"Foreløpig – "&{mangler_poeng}&" poeng og "&{mangler_begr}&" begrunnelser mangler",'
+        f'IF({mangler}>0,"Foreløpig – "&{mangler}&" felt mangler (se Fremdrift)",'
         f'"{STATUS_KOMPLETT}")))'
     )
     kontroller = (
         f'=IF(COUNTA(KritNavn)=0,"{LEGG_INN_KRITERIER}",'
         f"IF(NOT({krit_ok}),{_link(ARK_KRITERIER, 'A1', KONTROLL_KRITERIER)},"
         f"IF({pris_mangler}>0,{_link(ARK_OPPSETT, f'A{layout.LEV_HEADER}', KONTROLL_PRIS)},"
-        f"IF({hj(layout.HJ_UKJENT)}>0,{_link(eval_sheet, 'A1', KONTROLL_UKJENT)},"
         f"IF({hj(layout.HJ_TEKST)}>0,{_link(eval_sheet, 'A1', KONTROLL_TEKST)},"
         f"IF({hj(layout.HJ_UTEN_NAVN)}>0,{_link(eval_sheet, 'A1', KONTROLL_UTEN_NAVN)},"
+        f"IF({hj(layout.HJ_UBRUKT)}>0,{_link(eval_sheet, 'A1', KONTROLL_UBRUKT)},"
         f'"OK"))))))'
     )
-    summary = (
-        ("leder", "Høyest rangert", leder, {"size": 16, "color": VEKT}),
-        (
-            "margin",
+    summary = {
+        "leder": ("Høyest rangert", leder, {"size": 16, "color": VEKT}),
+        "margin": (
             "Margin til nr. 2",
             f'=IFERROR(LARGE({totals},1)-LARGE({totals},2),"")',
             {"data": True},
         ),
-        ("status", "Status", status, {}),
-        ("kontroll", "Kontroller", kontroller, {}),
-        ("fremdrift", "Fremdrift", f"={_ref(eval_sheet, 2, layout.EVAL_STATUS)}", {}),
-    )
-    for key, label, formula, style in summary:
-        row = rows[key]
+        "robusthet": ("Robusthet", robusthet, {}),
+        "status": ("Status", status, {}),
+        "kontroll": ("Kontroller", kontroller, {}),
+        "fremdrift": (
+            "Fremdrift",
+            f"={_ref(eval_sheet, layout.eval_helper_col, layout.HJ_FREMDRIFT)}",
+            {},
+        ),
+    }
+    for key in layout.RES_SUMMARY_KEYS:
+        label, formula, style = summary[key]
+        row = row_of(key)
         _label(ws, row, 1, label, color=INK_SECONDARY)
         cell = ws.cell(row, 2, formula)
         cell.font = _font(bold=True, **style)
         cell.alignment = Alignment(horizontal="left", vertical="center")
         if key == "margin":
             cell.number_format = FMT_TOTAL
-    ws.row_dimensions[rows["leder"]].height = 24
+    ws.row_dimensions[row_of("leder")].height = 24
 
-    kc, stc = f"B{rows['kontroll']}", f"B{rows['status']}"
+    kc, stc, rbc = (f"B{row_of(k)}" for k in ("kontroll", "status", "robusthet"))
     _warn_rule(ws, kc, f'AND({kc}<>"",{kc}<>"OK",{kc}<>"{LEGG_INN_KRITERIER}")')
     _warn_rule(ws, stc, f'{stc}="{STATUS_AVVIK}"')
     _font_rule(ws, stc, f'{stc}="{STATUS_KOMPLETT}"', SCORE_HIGH)
     _font_rule(ws, stc, f'{stc}<>"{STATUS_KOMPLETT}"', INK_MUTED)
+    _font_rule(ws, rbc, f'{rbc}="{ROBUST[1]}"', SCORE_HIGH)
+    _font_rule(ws, rbc, f'{rbc}="{MODERAT[1]}"', SCORE_MID)
+    _font_rule(ws, rbc, f'{rbc}="{SAARBART}"', SCORE_LOW)
 
     # Poeng: farge på teksten, beste i raden tonet
     score_rng = f"{lc_first}{first}:{lc_last}{t}"
@@ -1230,13 +1361,117 @@ def _build_resultat(
     )
     _weight_bars(ws, f"C{first}:C{last}")
 
+    _build_sensitivitet(ws, layout, lev_cols, totals, IDX, SW)
+
     ws.column_dimensions["A"].width = 32
     ws.column_dimensions["B"].width = 12
     ws.column_dimensions["C"].width = 14
     ws.freeze_panes = ws.cell(h + 1, layout.RES_FIRST_LEV_COL)
     _sheet_defaults(ws, tab=VEKT)
-    _print_setup(ws, title_rows=f"1:{h}")
+    # Bare tittel og kontekst gjentas; sensitiviteten starter på ny side
+    _print_setup(ws, title_rows="1:3")
+    ws.row_breaks.append(Break(id=layout.sens_title_row - 1))
     _protect(ws)
+
+
+def _build_sensitivitet(
+    ws: Worksheet,
+    layout: Layout,
+    lev_cols: list[int],
+    totals: str,
+    IDX: str,
+    SW: str,
+) -> None:
+    """Vippepunkter mellom høyest rangerte og hver utfordrer (som sensitivity.svelte.ts)."""
+    lc_first, lc_last = _col(lev_cols[0]), _col(lev_cols[-1])
+    t = layout.res_total_row
+
+    ws.cell(layout.sens_title_row, 1, "Sensitivitet").font = _font(bold=True, size=13)
+    _hint(
+        ws,
+        layout.sens_title_row + 1,
+        "Hvor stabil er rangeringen? Tallene sammenligner hver leverandør med den høyest rangerte.",
+    )
+
+    tables = (
+        (
+            layout.sens_poeng_header,
+            layout.sens_poeng_row,
+            "Poeng som må til",
+            "Økning i kriteriescore som gir likt med høyest rangerte",
+            FMT_DELTA,
+        ),
+        (
+            layout.sens_vekt_header,
+            layout.sens_vekt_row,
+            "Vekt som snur",
+            "Kriterievekt (%) der rekkefølgen snur, når de andre vektene holdes fast",
+            "0",
+        ),
+    )
+    for header_row, row_fn, title, hint, fmt in tables:
+        _hint(ws, header_row - 1, hint)
+        _style_header(ws.cell(header_row, 1, title))
+        _style_header(ws.cell(header_row, 2))
+        _style_header(ws.cell(header_row, 3, "Vekt (%)"), align="right")
+        for i, c in enumerate(lev_cols):
+            cell = ws.cell(header_row, c, _lev_header_formula(layout, i))
+            _style_header(cell, align="right")
+            _ghost_unnamed(ws, cell.coordinate, i)
+
+        for j in range(layout.kriterier):
+            r = row_fn(j)
+            rr = layout.res_row(j)
+            _style_calc(ws.cell(r, 1, f'=IF($A${rr}="","",$A${rr})'), border=B_SPINE)
+            _style_calc(ws.cell(r, 2, f'=IF($A${rr}="","",$B${rr})'), color=INK_MUTED)
+            _style_calc(
+                ws.cell(r, 3, f'=IF($A${rr}="","",$C${rr})'),
+                data=True,
+                number_format="0.0",
+            )
+            w = f"N($C${rr})"
+            s_lead = f"N(INDEX(${lc_first}${rr}:${lc_last}${rr},{IDX}))"
+            t_lead = f"INDEX({totals},{IDX})"
+            for i, c in enumerate(lev_cols):
+                L = _col(c)
+                s_i, t_i = f"N({L}${rr})", f"{L}${t}"
+                guard = f'OR($A${rr}="",{t_i}="",{IDX}="",{w}=0)'
+                if fmt == FMT_DELTA:
+                    # Δ = margin · Σvekt / vekt; pris kan ikke endres med poeng
+                    delta = f"({t_lead}-{t_i})*{SW}/{w}"
+                    formula = (
+                        f'=IF(OR({guard},$B${rr}="{TYPE_PRIS}"),"",IF({IDX}={i + 1},"–",'
+                        f'IF({s_i}+{delta}>10,"{IKKE_MULIG}",{delta})))'
+                    )
+                else:
+                    # Som appen: w = (andre_i − andre_leder) / (s_leder − s_i)
+                    other_i = f"({t_i}*{SW}-{w}*{s_i})"
+                    other_l = f"({t_lead}*{SW}-{w}*{s_lead})"
+                    flip = f"({other_i}-{other_l})/({s_lead}-{s_i})"
+                    formula = (
+                        f'=IF({guard},"",IF({IDX}={i + 1},"–",'
+                        f'IF(ABS({s_lead}-{s_i})<0.0001,"",'
+                        f'IF(AND({flip}>=0,{flip}<=100),{flip},""))))'
+                    )
+                _style_calc(
+                    ws.cell(r, c, formula), data=True, number_format=fmt, align="right"
+                )
+
+        first, last = row_fn(0), row_fn(layout.kriterier - 1)
+        rng = f"{lc_first}{first}:{lc_last}{last}"
+        a = f"{lc_first}{first}"
+        if fmt == FMT_DELTA:
+            # Under ett poeng: sårbart
+            _font_rule(ws, rng, f"AND(ISNUMBER({a}),{a}<1)", SCORE_LOW, bold=True)
+        else:
+            # Innen 10 prosentpoeng fra dagens vekt: sårbart
+            _font_rule(
+                ws,
+                rng,
+                f"AND(ISNUMBER({a}),ABS({a}-$C{first})<10)",
+                SCORE_LOW,
+                bold=True,
+            )
 
 
 # ── Ark: Metode ──
@@ -1251,27 +1486,23 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
     ),
     (
         "p",
-        f"2. Kriterier: legg inn tildelingskriteriene med type ({TYPE_KVALITET}/{TYPE_PRIS}) og vekt. Vektene skal summere til 100.",
+        (
+            f"2. Kriterier: legg inn tildelingskriteriene med type ({TYPE_KVALITET}/{TYPE_PRIS}), vekt og antall underkriterier. "
+            "Vektene skal summere til 100. Antall 0 betyr at kriteriet vurderes samlet på én rad."
+        ),
         ARK_KRITERIER,
     ),
     (
         "p",
-        "3. Evaluering: én rad per underkriterium. Et kriterium uten underkriterier får én rad med vekt 100. Gi poeng 0–10 og skriv begrunnelse.",
+        (
+            "3. Evaluering: hvert kriterium har sin blokk. Skriv navn og vekt på underkriteriene, gi poeng 0–10 og begrunnelse per leverandør. "
+            "På kriterieraden skriver du begrunnelse for hele kriteriet per leverandør, og samlet vurdering på tvers."
+        ),
         ARK_EVALUERING,
     ),
     (
         "p",
-        f"   Kriterier av typen {TYPE_PRIS} skal ikke ha rader i Evaluering; prispoengene beregnes fra tilbudt pris.",
-        None,
-    ),
-    (
-        "p",
-        "4. Vurdering: skriv overordnet vurdering per leverandør og samlet vurdering per kriterium. Kriteriescoren står ved hver tekst.",
-        ARK_VURDERING,
-    ),
-    (
-        "p",
-        "5. Resultat: beregnes automatisk. Resultatet er foreløpig til Status viser Komplett og Kontroller viser OK.",
+        "4. Resultat: beregnes automatisk. Resultatet er foreløpig til Status viser Komplett og Kontroller viser OK.",
         ARK_RESULTAT,
     ),
     ("h", "Beregninger", None),
@@ -1282,7 +1513,7 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
     ),
     (
         "p",
-        "Kriteriescore = vektet snitt av underkriteriene. Undervektene normaliseres, så de vektes innbyrdes selv om summen avviker fra 100.",
+        "Kriteriescore = vektet snitt av underkriteriene. Undervektene normaliseres. Er ingen undervekter oppgitt, vektes underkriteriene likt.",
         None,
     ),
     ("p", "Totalscore = Σ(kriteriescore · kriterievekt) / Σ kriterievekter.", None),
@@ -1292,12 +1523,39 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
         None,
     ),
     ("p", "Ved lik totalscore får leverandørene samme rangering.", None),
-    ("p", "Andel viser hvor mye hvert underkriterium utgjør av totalscoren.", None),
-    ("h", "Lesehjelp", None),
-    ("p", "Hvite celler fylles inn. Grå celler beregnes og er låst.", None),
     (
         "p",
-        "Teal kant markerer kriteriekolonnen, og teal stolper viser vekt. Gjentatt kriterienavn er dempet, så underkriteriene leses som én gruppe.",
+        "Andel viser hvor mye hvert kriterium og underkriterium utgjør av totalscoren.",
+        None,
+    ),
+    ("h", "Sensitivitet", None),
+    (
+        "p",
+        f"Robusthet etter margin til nr. 2: {ROBUST[1].lower()} ≥ {ROBUST[0]}, {MODERAT[1].lower()} ≥ {MODERAT[0]}, ellers {SAARBART.lower()}.",
+        None,
+    ),
+    (
+        "p",
+        (
+            "Poeng som må til: hvor mye en leverandør må øke kriteriescoren på ett kriterium for å ta igjen høyest rangerte. "
+            f"«{IKKE_MULIG}» betyr at det krever mer enn 10 poeng. Under 1 poeng er markert."
+        ),
+        None,
+    ),
+    (
+        "p",
+        "Vekt som snur: kriterievekten der rekkefølgen snur når de andre vektene holdes fast. Innen 10 prosentpoeng fra dagens vekt er markert.",
+        None,
+    ),
+    ("h", "Lesehjelp", None),
+    (
+        "p",
+        "Hvite celler fylles inn. Grå celler beregnes og er låst. Tonede rader er kriterier.",
+        None,
+    ),
+    (
+        "p",
+        "Teal kant markerer kriteriene, og teal stolper viser vekt. Rader som ikke er i bruk er dempet og regnes ikke med.",
         None,
     ),
     (
@@ -1307,7 +1565,7 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
     ),
     (
         "p",
-        "Gul markering betyr at noe må rettes, f.eks. poeng uten begrunnelse, begrunnelse uten poeng, eller pris som mangler.",
+        "Gul markering betyr at noe må rettes, f.eks. poeng uten begrunnelse, begrunnelse uten poeng, pris som mangler, eller innhold i en rad som ikke er i bruk.",
         None,
     ),
     ("h", "Rader, tekst og utskrift", None),
@@ -1318,7 +1576,7 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
     ),
     (
         "p",
-        "Flere rader: lag en ny mal med flere rader (--rader), eller opphev beskyttelsen, sett inn rader inne i tabellen og kopier en eksisterende rad.",
+        "Flere underkriterier enn malen har plass til: lag en ny mal med flere (--underkriterier).",
         None,
     ),
     (
@@ -1329,8 +1587,8 @@ METODE_TEKST: tuple[tuple[str, str, str | None], ...] = (
     (
         "p",
         (
-            "Utskrift: Evaluering skrives med én leverandør per side og Vurdering med to, med kriteriene gjentatt. "
-            "Kriterier, Evaluering, Vurdering og Resultat viser anskaffelse, referanse og evaluator øverst; alle sider har arknavn og sidetall nederst."
+            "Utskrift: Evaluering skrives med én leverandør per side, med kriteriene gjentatt. "
+            "Kriterier, Evaluering og Resultat viser anskaffelse, referanse og evaluator øverst; alle sider har arknavn og sidetall nederst."
         ),
         None,
     ),
@@ -1376,7 +1634,6 @@ def build_workbook(layout: Layout | None = None) -> Workbook:
     _build_oppsett(wb, layout)
     _build_kriterier(wb, layout, ARK_EVALUERING)
     build_evaluering_sheet(wb, layout, ARK_EVALUERING)
-    _build_vurdering(wb, layout)
     _build_resultat(wb, layout, ARK_EVALUERING)
     _build_metode(wb)
     _define_names(wb, layout)
