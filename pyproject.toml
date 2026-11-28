@@ -17,6 +17,10 @@ dev = [
 protokoll = [
     "python-docx",
 ]
+evalueringsark = [
+    "openpyxl",
+]
 
 [project.scripts]
 protokoll = "protokoll.__main__:main"
+evalueringsark = "evalueringsark.__main__:main"
