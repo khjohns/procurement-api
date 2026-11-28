@@ -165,7 +165,7 @@ def test_layout_dimensjoner():
     assert ev.max_column == layout.eval_note_col(2)
     assert ev.max_row == layout.eval_last
     assert wb[ARK_VURDERING].cell(layout.VURD_HEADER, layout.vurd_samlet_col).value == (
-        "Samlet vurdering"
+        "SAMLET VURDERING"
     )
 
 
