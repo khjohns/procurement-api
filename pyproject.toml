@@ -13,12 +13,13 @@ dev = [
     "ruff",
     "pytest",
     "pyyaml",
+    "openpyxl>=3.1",
 ]
 protokoll = [
     "python-docx",
 ]
 evalueringsark = [
-    "openpyxl",
+    "openpyxl>=3.1",
 ]
 
 [project.scripts]
